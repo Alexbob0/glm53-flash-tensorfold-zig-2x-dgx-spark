@@ -1,0 +1,283 @@
+From 0478e51b7a14af8d8cffd3f17d677f1d83a84249 Mon Sep 17 00:00:00 2001
+From: Alexbob0 <Alexbob0@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:34:31 +0100
+Subject: [PATCH 6/8] glm cuda: grouped 4/5/6-bit EXL3 decode via
+ tf_exl3_group5 (gate+up, q+k+v)
+
+---
+ zig/src/families/glm/cuda_dense_exl3.zig | 192 ++++++++++++++++++++++-
+ zig/src/families/glm/cuda_kda_block.zig  |   5 +-
+ zig/src/families/glm/cuda_proj.zig       |   4 +-
+ 3 files changed, 192 insertions(+), 9 deletions(-)
+
+diff --git a/zig/src/families/glm/cuda_dense_exl3.zig b/zig/src/families/glm/cuda_dense_exl3.zig
+index a9c73ed1..791f7c55 100644
+--- a/zig/src/families/glm/cuda_dense_exl3.zig
++++ b/zig/src/families/glm/cuda_dense_exl3.zig
+@@ -317,10 +317,75 @@ const Pfd = struct {
+     }
+ };
+ 
++/// EXL3 5-way grouped decode (tf_exl3_rot_group5 + tf_exl3_group5_{8,10,12}_2_{4,8}), already compiled in exl3_linear.cu.
++const Group5 = struct {
++    const k2s = [_]u32{ 8, 10, 12 };
++    const LinearArgsC = extern struct {
++        xh: u64,
++        t: u64,
++        stride_k: i64,
++        stride_nb: i64,
++        svh: u64,
++        bias: u64,
++        y: u64,
++        z: u64,
++        counters: u64,
++        y_dtype: i32,
++        n: i32,
++        sk: i32,
++        m: i32,
++        k: i32,
++    };
++    const GroupArgs5C = extern struct {
++        l: [5]LinearArgsC,
++        ends: [5]i32,
++    };
++    const RotGroup5C = extern struct {
++        x: [5]u64,
++        suh: [5]u64,
++        xh: [5]u64,
++        x_dtype: i32,
++        m: i32,
++        k: i32,
++    };
++
++    rot: ?cuda.Function = null,
++    fns: [k2s.len][2]?cuda.Function = @splat(@splat(null)), // [k2 index][wk == 8]
++
++    fn widthIndex(halves: u32) ?usize {
++        return std.mem.indexOfScalar(u32, &k2s, halves);
++    }
++
++    fn resolve(mod: cuda.Module) !Group5 {
++        var g: Group5 = .{ .rot = try mod.function("tf_exl3_rot_group5") };
++        inline for (k2s, 0..) |k2, ki| {
++            inline for (.{ 4, 8 }, 0..) |wk, wi| {
++                g.fns[ki][wi] = try mod.function(std.fmt.comptimePrint("tf_exl3_group5_{d}_2_{d}", .{ k2, wk }));
++            }
++        }
++        return g;
++    }
++
++    fn groupable(ws: []const cuda.exl3.Weight, m: usize) bool {
++        if (ws.len < 2 or ws.len > 5 or m < 1 or m > 16) return false;
++        const h = ws[0].halves;
++        if (widthIndex(h) == null or ws[0].codebook != .mul1) return false;
++        const wk = cuda.exl3.planOf(ws[0]).wk;
++        if (wk != 4 and wk != 8) return false;
++        for (ws) |w| {
++            const p = cuda.exl3.planOf(w);
++            if (w.halves != h or w.codebook != .mul1 or w.k != ws[0].k or p.wk != wk) return false;
++            if (w.k % 128 != 0 or w.n % 128 != 0 or (w.k / 16) % (p.sk * wk) != 0) return false;
++        }
++        return true;
++    }
++};
++
+ /// EXL3 dense matmul runner: pre-reserved scratch (zero allocations during serving / graph capture), const at run time.
+ pub const Runner = struct {
+     d: *const cuda.Driver,
+     lin: cuda.exl3.Linear,
++    group5: Group5 = .{},
+     pfd: Pfd = .{},
+     pfd_min_rows: usize = default_pfd_min_rows,
+     max_xh_rows: usize = prefill_rows_main,
+@@ -332,10 +397,12 @@ pub const Runner = struct {
+     pub fn load(d: *const cuda.Driver) !Runner {
+         var lin = try cuda.exl3.Linear.load(d);
+         errdefer lin.unload();
++        const group5 = try Group5.resolve(lin.mod);
+         const pfd = try Pfd.load(d);
+         return .{
+             .d = d,
+             .lin = lin,
++            .group5 = group5,
+             .pfd = pfd,
+             .pfd_min_rows = readPfdMinRows(),
+             .max_xh_rows = prefill_rows_main,
+@@ -360,6 +427,7 @@ pub const Runner = struct {
+         var child: Runner = .{
+             .d = d,
+             .lin = parent.lin,
++            .group5 = parent.group5,
+             .pfd = parent.pfd,
+             .pfd_min_rows = parent.pfd_min_rows,
+             .max_xh_rows = prefill_rows_side,
+@@ -404,10 +472,10 @@ pub const Runner = struct {
+     /// Pre-allocate scratch for `w` so inference and graph capture never call cuMemAlloc.
+     pub fn reserve(r: *Runner, s: cuda.Stream, w: cuda.exl3.Weight) !void {
+         const xh_rows = if (r.pfd.loaded) r.max_xh_rows else block_rows;
+-        _ = try r.grow(&r.xh, xh_rows * @as(usize, w.k) * 2);
+-        const zb = cuda.exl3.Linear.zBytes(w, block_rows);
++        _ = try r.grow(&r.xh, @max(xh_rows, 3 * 16) * @as(usize, w.k) * 2);
++        const zb = @max(cuda.exl3.Linear.zBytes(w, block_rows), 3 * cuda.exl3.Linear.zBytes(w, 16));
+         if (zb > 0) _ = try r.grow(&r.z, zb);
+-        const cb = cuda.exl3.Linear.counterBytes(w);
++        const cb = 3 * cuda.exl3.Linear.counterBytes(w);
+         if (r.counters == null or r.counters.?.len < cb) {
+             _ = try r.grow(&r.counters, cb);
+             try r.counters.?.fill8(0, s.handle);
+@@ -564,6 +632,124 @@ pub const Runner = struct {
+             try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast((m * row_bytes + 255) / 256) }, .block = .{ .x = 256 } }, stream, &a);
+         }
+     }
++
++    /// Grouped decode for 2..5 same-width mul1 projections sharing input `x` (1..16 rows: 1 rot_group5 + 1 group5 launch).
++    /// Writes member `i` into `out + col_offsets[i] * elem` with row stride `out_stride`. Falls back to `matmul` for prefill/other.
++    pub fn matmulGroup(
++        r: *const Runner,
++        stream: cuda.Stream,
++        ws: []const cuda.exl3.Weight,
++        x: u64,
++        x_stride: usize,
++        out: u64,
++        col_offsets: []const usize,
++        out_stride: usize,
++        rows: usize,
++        wide: bool,
++        copy_rows: ?cuda.Function,
++    ) !void {
++        if (rows == 0) return;
++        const elem: usize = if (wide) 4 else 2;
++        if (ws.len == col_offsets.len and x_stride == ws[0].k and Group5.groupable(ws, rows) and r.group5.rot != null) blk: {
++            const xh_buf = r.xh orelse break :blk;
++            const counters_buf = r.counters orelse break :blk;
++            const k: usize = ws[0].k;
++            const need_xh = ws.len * rows * k * 2;
++            var need_z: usize = 0;
++            var need_c: usize = 0;
++            var need_tmp: usize = 0;
++            for (ws) |w| {
++                need_z += cuda.exl3.Linear.zBytes(w, rows);
++                need_c += cuda.exl3.Linear.counterBytes(w);
++                need_tmp += rows * @as(usize, w.n) * elem;
++            }
++            if (xh_buf.len < need_xh or counters_buf.len < need_c) break :blk;
++            if (need_z > 0 and (r.z == null or r.z.?.len < need_z)) break :blk;
++            const direct = (rows == 1);
++            if (!direct and (r.out_tmp == null or r.out_tmp.?.len < need_tmp or copy_rows == null)) break :blk;
++
++            const ki = Group5.widthIndex(ws[0].halves) orelse break :blk;
++            const wk = cuda.exl3.planOf(ws[0]).wk;
++            const gfn = r.group5.fns[ki][if (wk == 8) 1 else 0] orelse break :blk;
++            const yd: cuda.exl3.DType = if (wide) .f32 else .bf16;
++
++            var rot: Group5.RotGroup5C = .{ .x = @splat(0), .suh = @splat(0), .xh = @splat(0), .x_dtype = @backingInt(cuda.exl3.DType.bf16), .m = @intCast(rows), .k = @intCast(k) };
++            var g: Group5.GroupArgs5C = .{ .l = undefined, .ends = @splat(0) };
++            var zat: u64 = if (need_z > 0) r.z.?.ptr else 0;
++            var cat: u64 = counters_buf.ptr;
++            var tat: u64 = if (!direct) r.out_tmp.?.ptr else 0;
++            var end: i32 = 0;
++            var tmp_ptrs: [5]u64 = @splat(0);
++            for (ws, col_offsets, 0..) |w, off, i| {
++                const p = cuda.exl3.planOf(w);
++                const xh_i = xh_buf.ptr + i * rows * k * 2;
++                const y_i = if (direct) out + @as(u64, off) * elem else tat;
++                tmp_ptrs[i] = y_i;
++                rot.x[i] = x;
++                rot.suh[i] = w.suh;
++                rot.xh[i] = xh_i;
++                g.l[i] = .{
++                    .xh = xh_i,
++                    .t = w.trellis,
++                    .stride_k = @intCast(w.stride_k),
++                    .stride_nb = @intCast(w.stride_nb),
++                    .svh = w.svh,
++                    .bias = w.bias,
++                    .y = y_i,
++                    .z = if (p.sk > 1) zat else 0,
++                    .counters = cat,
++                    .y_dtype = @backingInt(yd),
++                    .n = @intCast(w.n),
++                    .sk = @intCast(p.sk),
++                    .m = @intCast(rows),
++                    .k = @intCast(k),
++                };
++                zat += cuda.exl3.Linear.zBytes(w, rows);
++                cat += cuda.exl3.Linear.counterBytes(w);
++                tat += rows * @as(usize, w.n) * elem;
++                end += @intCast((w.n / 128) * p.sk);
++                g.ends[i] = end;
++            }
++            for (ws.len..5) |i| g.ends[i] = end;
++
++            var ra: cuda.Args = .{};
++            ra.add(rot);
++            try cuda.launch.launch(r.group5.rot.?, .{
++                .grid = .{ .x = @intCast((k / 128 + 3) / 4), .y = @intCast(rows), .z = @intCast(ws.len) },
++                .block = .{ .x = 128, .y = 1, .z = 1 },
++                .pdl = r.lin.pdl,
++            }, stream, &ra);
++            var ga: cuda.Args = .{};
++            ga.add(g);
++            try cuda.launch.launch(gfn, .{
++                .grid = .{ .x = @intCast(end), .y = 1, .z = 1 },
++                .block = .{ .x = wk * 32, .y = 1, .z = 1 },
++                .shared = cuda.exl3.Linear.sharedBytes(ws[0], rows),
++                .pdl = r.lin.pdl,
++            }, stream, &ga);
++
++            if (!direct) {
++                const cf = copy_rows.?;
++                for (ws, col_offsets, 0..) |w, off, i| {
++                    const row_bytes = @as(usize, w.n) * elem;
++                    var ca: cuda.Args = .{};
++                    ca.add(tmp_ptrs[i]);
++                    ca.add(@as(c_longlong, @intCast(row_bytes)));
++                    ca.add(out + @as(u64, off) * elem);
++                    ca.add(@as(c_longlong, @intCast(out_stride * elem)));
++                    ca.add(@as(c_int, @intCast(rows)));
++                    ca.add(@as(c_int, @intCast(row_bytes)));
++                    try cuda_pdl.launch(cf, .{ .grid = .{ .x = @intCast((rows * row_bytes + 255) / 256) }, .block = .{ .x = 256 } }, stream, &ca);
++                }
++            }
++            return;
++        }
++
++        // Fallback (prefill chunks -> pfdense, or ungrouped shapes)
++        for (ws, col_offsets) |w, off| {
++            try r.matmul(stream, w, x, x_stride, out + @as(u64, off) * elem, out_stride, rows, wide, copy_rows);
++        }
++    }
+ };
+ 
+ test "fingerprintOf is zero when unset or blank and stable non-zero when set" {
+diff --git a/zig/src/families/glm/cuda_kda_block.zig b/zig/src/families/glm/cuda_kda_block.zig
+index 4025d8ce..637b9cd6 100644
+--- a/zig/src/families/glm/cuda_kda_block.zig
++++ b/zig/src/families/glm/cuda_kda_block.zig
+@@ -148,9 +148,8 @@ pub fn project(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
+         .exl3_split => |sp| {
+             const de = set.exl3_dense orelse return error.FormatNotLoaded;
+             const one = rows == 1;
+-            try de.matmul(stream, sp.q, x, x_stride, s.p, w, rows, false, set.copy_rows);
+-            try de.matmul(stream, sp.k, x, x_stride, s.p + n * 2, w, rows, false, set.copy_rows);
+-            try de.matmul(stream, sp.v, x, x_stride, s.p + 2 * n * 2, w, rows, false, set.copy_rows);
++            const ws = [_]cuda.exl3.Weight{ sp.q, sp.k, sp.v };
++            try de.matmulGroup(stream, &ws, x, x_stride, s.p, &.{ 0, n, 2 * n }, w, rows, false, set.copy_rows);
+             try b16.matmul(selected, stream, x, x_stride, sp.rest, if (one) s.p + fa * 2 else s.tmp, s.mm_part, rows, w - fa, l.dims, false);
+             if (!one) try columns(set, stream, s.tmp, w - fa, s.p + fa * 2, w, rows);
+         },
+diff --git a/zig/src/families/glm/cuda_proj.zig b/zig/src/families/glm/cuda_proj.zig
+index 6f376cd9..a0cf2fc6 100644
+--- a/zig/src/families/glm/cuda_proj.zig
++++ b/zig/src/families/glm/cuda_proj.zig
+@@ -70,9 +70,7 @@ pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usi
+         .exl3_pair => |p| {
+             if (@as(usize, p[0].n) + @as(usize, p[1].n) != n or p[0].k != k or p[1].k != k) return error.ShapeMismatch;
+             const de = set.exl3_dense orelse return error.FormatNotLoaded;
+-            const elem: usize = if (wide) 4 else 2;
+-            try de.matmul(stream, p[0], x, x_stride, out, n, m, wide, set.copy_rows);
+-            return de.matmul(stream, p[1], x, x_stride, out + @as(u64, p[0].n) * elem, n, m, wide, set.copy_rows);
++            return de.matmulGroup(stream, &p, x, x_stride, out, &.{ 0, p[0].n }, n, m, wide, set.copy_rows);
+         },
+     }
+ }

@@ -1,0 +1,12 @@
+# Changelog
+
+## 2026-12-03 — Initial Public Release (`v1.3.8-exl3-paged`)
+
+- **Engine base**: `ashhart/TensorFold` `v1.3.8` @ `0ca16774654ed7ca0635055cbad0f5f2466a40d8` compiled with Zig `0.17.0` for `sm_121` (GB10).
+- **Calibrated EXL3 dense layers (`0001`, `0006`)**: `TF_GLM_DENSE_EXL3` loads 316 K5/K6 calibrated EXL3 dense projections in `strips` layout with fused Tensor Core `pfdense` prefill and grouped `tf_exl3_group5` decode (`gate+up`, `q+k+v`). Automatic fallback to built-in `q6` (`DENSE_MODE=auto`) when `EXL3_DENSE_PACK` is unset.
+- **Prefill & attention pipeline (`0002`, `0003`, `0004`, `0005`, `0007`)**: SM121 pipelined 4-bit EXL3 prompt experts (`#4701`), skip native MTP prompt history under DFlash2 (`#4695`), 8-byte vectorized E4M3 latent loads + 2-tile prefetch (`#80`), head-batched Tensor Core `absorbQ`/`expandV` (`#83`), and fused sparse prompt-chunk attention without partials (`#81`, +106 tok/s @ 64K, -900 MiB VRAM).
+- **FP8 E4M3 shared paged KV pool (`0008`)**: Ported to TensorFold `v1.3.8+` with fused sparse paged kernels (`chunks_{16,32}_fp8_paged_fused`), PDL enter (`#78`), `replyFor` capping, and logical token list fix (`0015` / `#68/#69`).
+- **512K default + 1-flag 1M switch**:
+  - `512K` (`CONTEXT=524288`, default): `3,388` pages (~1.73M tokens, `11.24 GiB`) + `10.0 GiB` prompt cache, boot `90.8 s`.
+  - `1M` (`CONTEXT=1m`): `3,101` pages (~1.59M tokens, `10.29 GiB`) + `10.0 GiB` prompt cache, boot `115.6 s`.
+- **Verified metrics @ 512K paged (`exl3-k6`)**: decode `104.6 / 54.7 / 67.1 tok/s`, solo 64K prefill `1,683 tok/s` (38.6 s), 40K warm reuse `1.2–1.6 s` (99% hit), concurrent 100K max gap `1.52 s`, vision `5/5 PASS`, tool probe `PASS`, French `end_of_turn` `1/48 (mean 0.85, min 0.65)`, zero KV page leaks.

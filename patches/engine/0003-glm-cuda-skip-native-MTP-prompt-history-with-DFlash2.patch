@@ -1,0 +1,37 @@
+From 431b4831f5438bd7b67cc36d801b5acceb465933 Mon Sep 17 00:00:00 2001
+From: Alexbob0 <Alexbob0@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:34:31 +0100
+Subject: [PATCH 3/8] glm cuda: skip native MTP prompt history with DFlash2 (PR
+ #4695)
+
+---
+ zig/src/families/glm/cuda_engine_prefill.zig | 2 +-
+ zig/src/families/glm/cuda_prompts.zig        | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/zig/src/families/glm/cuda_engine_prefill.zig b/zig/src/families/glm/cuda_engine_prefill.zig
+index c52556b2..ad002ba6 100644
+--- a/zig/src/families/glm/cuda_engine_prefill.zig
++++ b/zig/src/families/glm/cuda_engine_prefill.zig
+@@ -94,7 +94,7 @@ pub fn prefillChunk(e: *Engine, part: []const u32, start: usize, len: usize, fro
+     if (last and f.prof != null) std.log.info("glm prof draw rank={d} slot={d} start={d} rows={d} wall_ms={d:.4}", .{ e.share.rank, e.slot, start, rows, prof_mod.Prof.elapsedMs(e.io, draw_started) });
+     if (last) try e.holdPrompt(e.bp.fnormed + (rows - 1) * e.c.hidden * 2);
+     stamp = prof_mod.span(f.prof, e.stream, .mtp);
+-    if (e.mtp) try prompt_solo.mtpRows(e, &f, as_i32);
++    if (e.mtp and e.drafter == null) try prompt_solo.mtpRows(e, &f, as_i32);
+     stamp.end();
+     if (f.prof) |p| p.mark(e.stream, .mtp);
+     stamp = prof_mod.span(f.prof, e.stream, .commit);
+diff --git a/zig/src/families/glm/cuda_prompts.zig b/zig/src/families/glm/cuda_prompts.zig
+index 44aa3696..3ea7d6a6 100644
+--- a/zig/src/families/glm/cuda_prompts.zig
++++ b/zig/src/families/glm/cuda_prompts.zig
+@@ -54,7 +54,7 @@ pub fn pass(e: anytype, parts: []const engine.Prompt, firsts: []u32, comptime Fo
+     for (parts, segs[0..parts.len]) |p, g| {
+         one[0] = .{ .w = &e.w, .st = g.st, .b = &e.bp };
+         // decode._absorb_rows; the head's pass writes final-norm row 0, which the hold rows above already copied
+-        if (e.mtp and g.rows > 1) {
++        if (e.mtp and e.drafter == null and g.rows > 1) {
+             try f.mtpMode(@ptrCast(p.ids[1..]), &.{e.bp.fnormed + g.row0 * D * 2}, false);
+             try g.st.setMtpLen(e.stream, g.st.mtp_len + g.rows - 1);
+         }

@@ -1,0 +1,467 @@
+From b95ea7662d19fe029d426c8065b8c1ee0f66101c Mon Sep 17 00:00:00 2001
+From: Alexbob0 <Alexbob0@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:34:31 +0100
+Subject: [PATCH 7/8] glm cuda: fused sparse prompt-chunk attention without
+ partials (recipe-1104 #81)
+
+---
+ zig/kernels/cuda/common/mla.cuh      | 268 +++++++++++++++++++++++----
+ zig/kernels/cuda/glm_glue_attn.cuh   |  30 +++
+ zig/src/families/glm/cuda_glue.zig   |   8 +
+ zig/src/families/glm/cuda_latent.zig |  29 ++-
+ zig/src/families/glm/cuda_state.zig  |   4 +-
+ 5 files changed, 301 insertions(+), 38 deletions(-)
+
+diff --git a/zig/kernels/cuda/common/mla.cuh b/zig/kernels/cuda/common/mla.cuh
+index 0640fa6c..30a77d94 100644
+--- a/zig/kernels/cuda/common/mla.cuh
++++ b/zig/kernels/cuda/common/mla.cuh
+@@ -36,6 +36,41 @@ __device__ __forceinline__ void ldm4(uint32_t* r, const void* p) {
+ // A KW-wide bf16 row's 16-byte unit u in shared memory, swizzled by the row so ldmatrix's eight rows hit eight banks.
+ template <int KW = LW>
+ __device__ __forceinline__ int wide(int row, int u) { return row * KW + ((u ^ (row & 7)) << 3); }
++
++// E4M3 tiles: each thread's 8-code units in one 8-byte load apiece, all issued before any is converted (fetch8),
++// then converted value for value as before (store8). Shared by chunks_wide and chunks_fused.
++template <int W, int UPT>
++__device__ __forceinline__ void fetch8(uint2 (&raw)[UPT], float (&rsc)[UPT], int tile, int64_t start, int64_t n,
++                                       int64_t limit, const unsigned char* codes8, const float* scales,
++                                       const int* tok, int64_t r, int64_t w, int t, bool sparse) {
++  const int64_t first = start + tile * KT;
++#pragma unroll
++  for (int i = 0; i < UPT; ++i) {
++    const int idx = t + i * CHUNK_THREADS, key = idx / (W / 8), u = idx % (W / 8);
++    const int64_t ki = first + key;
++    const bool ok = sparse ? ki < n : ki <= limit;
++    const int64_t src = ok ? (sparse ? (int64_t)tok[r * w + ki] : ki) : 0;
++    raw[i] = ok ? *reinterpret_cast<const uint2*>(codes8 + src * W + u * 8) : make_uint2(0u, 0u);
++    rsc[i] = ok ? scales[src] : 1.0f;
++  }
++}
++
++template <int W, int UPT>
++__device__ __forceinline__ void store8(const uint2 (&raw)[UPT], const float (&rsc)[UPT], __nv_bfloat16* kvs, int tile, int t) {
++  __nv_bfloat16* dst = kvs + (tile & 1) * KT * W;
++#pragma unroll
++  for (int i = 0; i < UPT; ++i) {
++    const int idx = t + i * CHUNK_THREADS, key = idx / (W / 8), u = idx % (W / 8);
++    const uint32_t wv[2] = {raw[i].x, raw[i].y};
++#pragma unroll
++    for (int j = 0; j < 8; j += 2) {
++      const uint16_t bits = (uint16_t)((wv[j / 4] >> (8 * (j % 4))) & 0xffffu);
++      const float2 v = __half22float2(__half2(__nv_cvt_fp8x2_to_halfraw2(bits, __NV_E4M3)));
++      dst[wide<W>(key, u) + j] = __float2bfloat16_rn(__fmul_rn(v.x, rsc[i]));
++      dst[wide<W>(key, u) + j + 1] = __float2bfloat16_rn(__fmul_rn(v.y, rsc[i]));
++    }
++  }
++}
+ // p's [32][32] rows (64 bytes): unit u of row r.
+ __device__ __forceinline__ int narrow(int row, int u) { return row * KT + ((u ^ ((row >> 1) & 3)) << 3); }
+ 
+@@ -76,41 +111,10 @@ __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, co
+   constexpr int UPT = KT * (KW / 8) / CHUNK_THREADS;
+   uint2 raw[FP8 ? UPT : 1];
+   float rsc[FP8 ? UPT : 1];
+-  auto fetch8 = [&](int tile) {
+-    if constexpr (FP8) {
+-      const int64_t first = start + tile * KT;
+-#pragma unroll
+-      for (int i = 0; i < UPT; ++i) {
+-        const int idx = t + i * CHUNK_THREADS, key = idx / (KW / 8), u = idx % (KW / 8);
+-        const int64_t ki = first + key;
+-        const bool ok = sparse ? ki < n : ki <= limit;
+-        const int64_t src = ok ? (sparse ? (int64_t)tok[r * w + ki] : ki) : 0;
+-        raw[i] = ok ? *reinterpret_cast<const uint2*>(codes8 + src * KW + u * 8) : make_uint2(0u, 0u);
+-        rsc[i] = ok ? scales[src] : 1.0f;
+-      }
+-    }
+-  };
+-  auto store8 = [&](int tile) {
+-    if constexpr (FP8) {
+-      __nv_bfloat16* dst = kvs + (tile & 1) * KT * KW;
+-#pragma unroll
+-      for (int i = 0; i < UPT; ++i) {
+-        const int idx = t + i * CHUNK_THREADS, key = idx / (KW / 8), u = idx % (KW / 8);
+-        const uint32_t wv[2] = {raw[i].x, raw[i].y};
+-#pragma unroll
+-        for (int j = 0; j < 8; j += 2) {
+-          const uint16_t bits = (uint16_t)((wv[j / 4] >> (8 * (j % 4))) & 0xffffu);
+-          const float2 v = __half22float2(__half2(__nv_cvt_fp8x2_to_halfraw2(bits, __NV_E4M3)));
+-          dst[wide<KW>(key, u) + j] = __float2bfloat16_rn(__fmul_rn(v.x, rsc[i]));
+-          dst[wide<KW>(key, u) + j + 1] = __float2bfloat16_rn(__fmul_rn(v.y, rsc[i]));
+-        }
+-      }
+-    }
+-  };
+   auto load_kv = [&](int tile) {
+     if constexpr (FP8) {
+-      fetch8(tile);
+-      store8(tile);
++      fetch8<KW, UPT>(raw, rsc, tile, start, n, limit, codes8, scales, tok, r, w, t, sparse);
++      store8<KW, UPT>(raw, rsc, kvs, tile, t);
+       return;
+     }
+     __nv_bfloat16* dst = kvs + (tile & 1) * KT * KW;
+@@ -152,7 +156,7 @@ __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, co
+     }
+     __syncthreads();
+     if constexpr (FP8) {
+-      if (tile + 2 < tiles) fetch8(tile + 2);  // in flight during this tile's math
++      if (tile + 2 < tiles) fetch8<KW, UPT>(raw, rsc, tile + 2, start, n, limit, codes8, scales, tok, r, w, t, sparse);  // in flight during this tile's math
+     }
+     const __nv_bfloat16* kv = kvs + (tile & 1) * KT * KW;
+     const int64_t first = start + tile * KT;
+@@ -236,7 +240,7 @@ __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, co
+     for (int i = 0; i < MT; ++i)
+       for (int hf = 0; hf < 2; ++hf) l[i][hf] = __fmaf_rn(l[i][hf], alpha[i][hf], stat[HB + i * 16 + hf * 8 + g]);
+     if constexpr (FP8) {
+-      if (tile + 2 < tiles) store8(tile + 2);
++      if (tile + 2 < tiles) store8<KW, UPT>(raw, rsc, kvs, tile + 2, t);
+     } else if (tile + 2 < tiles) {
+       load_kv(tile + 2);
+     }
+@@ -255,6 +259,200 @@ __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, co
+     }
+ }
+ 
++// chunks_wide's sparse rows with tf_glm_merge fused in the block (block (row, HB heads), grid z 1):
++// loops the row's nch chunks and merges in registers, writing bf16 out directly with no partial buffer.
++template <int HB, bool FP8 = false>
++__device__ void chunks_fused(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* tok, const int* cnt,
++                             int64_t rows, int64_t heads, int64_t w, float scale, const float* scales,
++                             __nv_bfloat16* out, int nch) {
++  if (blockDim.x != CHUNK_THREADS) __trap();
++  if (nch <= 0) __trap();
++  constexpr int MT = HB / 16;
++  extern __shared__ __align__(16) unsigned char smem[];
++  __nv_bfloat16* qs = reinterpret_cast<__nv_bfloat16*>(smem);
++  __nv_bfloat16* kvs = qs + HB * LW;
++  __nv_bfloat16* ps = kvs + 2 * KT * LW;
++  float* red = reinterpret_cast<float*>(ps + HB * KT);
++  float* stat = red + HB * 4;
++  const int t = threadIdx.x, lane = t & 31, warp = t >> 5, g = lane >> 2, q = lane & 3;
++  const int kg = warp & 3, hh = warp >> 2;
++  const int64_t r = blockIdx.x, h0 = (int64_t)blockIdx.y * HB;
++  const int64_t n = cnt[r];
++  if (n == 0) return;  // tf_glm_merge skips sparse count-0 rows
++  float om[MT][8][4], mm[MT][2], lm[MT][2];
++  const unsigned char* codes8 = reinterpret_cast<const unsigned char*>(lc);
++  constexpr int UPT = KT * (LW / 8) / CHUNK_THREADS;
++  uint2 raw[FP8 ? UPT : 1];
++  float rsc[FP8 ? UPT : 1];
++  for (int64_t c = 0; c < nch; ++c) {
++    const int64_t start = c * CH;
++    const bool live = start < n;
++    auto load_kv = [&](int tile) {
++      if constexpr (FP8) {
++        fetch8<LW, UPT>(raw, rsc, tile, start, n, 0, codes8, scales, tok, r, w, t, true);
++        store8<LW, UPT>(raw, rsc, kvs, tile, t);
++        return;
++      }
++      __nv_bfloat16* dst = kvs + (tile & 1) * KT * LW;
++      const int64_t first = start + tile * KT;
++      for (int idx = t; idx < KT * (LW / 8); idx += blockDim.x) {
++        const int key = idx / (LW / 8), u = idx % (LW / 8);
++        const int64_t ki = first + key;
++        const bool ok = ki < n;
++        const int64_t src = ok ? (int64_t)tok[r * w + ki] : 0;
++        cp16(dst + wide(key, u), lc + src * LW + u * 8, ok);
++      }
++    };
++    float m[MT][2], l[MT][2], o[MT][8][4];
++    for (int i = 0; i < MT; ++i)
++      for (int e = 0; e < 2; ++e) m[i][e] = -INFINITY, l[i][e] = 0.0f;
++    for (int i = 0; i < MT; ++i)
++      for (int j = 0; j < 8; ++j)
++        for (int e = 0; e < 4; ++e) o[i][j][e] = 0.0f;
++    constexpr int tiles = CH / KT;
++    if (live) {
++      if (c == 0)
++        for (int idx = t; idx < HB * (LW / 8); idx += blockDim.x) {
++          const int hd = idx / (LW / 8), u = idx % (LW / 8);
++          const bool ok = h0 + hd < heads;
++          cp16(qs + wide(hd, u), qa + (r * heads + (ok ? h0 + hd : 0)) * LW + u * 8, ok);
++        }
++      load_kv(0);
++      commit();
++      load_kv(1);
++      commit();
++    }
++    for (int tile = 0; live && tile < tiles; ++tile) {
++      if constexpr (FP8) {
++        wait<0>();
++      } else {
++        if (tile + 1 < tiles)
++          wait<1>();
++        else
++          wait<0>();
++      }
++      __syncthreads();
++      if constexpr (FP8) {
++        if (tile + 2 < tiles) fetch8<LW, UPT>(raw, rsc, tile + 2, start, n, 0, codes8, scales, tok, r, w, t, true);
++      }
++      const __nv_bfloat16* kv = kvs + (tile & 1) * KT * LW;
++      const int64_t first = start + tile * KT;
++      float sc[4];
++      if (hh < MT) {
++        float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
++#pragma unroll 4
++        for (int kk = 0; kk < LW; kk += 32) {
++          uint32_t a0[4], a1[4], b[4];
++          ldm4<false>(a0, qs + wide(hh * 16 + (lane & 15), (kk >> 3) + (lane >> 4)));
++          ldm4<false>(a1, qs + wide(hh * 16 + (lane & 15), ((kk + 16) >> 3) + (lane >> 4)));
++          ldm4<false>(b, kv + wide(kg * 8 + (lane & 7), (kk >> 3) + (lane >> 3)));
++          glm_router::mma16816(acc, a0, b);
++          glm_router::mma16816(acc, a1, b + 2);
++        }
++        for (int e = 0; e < 2; ++e) {
++          const int64_t ki = first + kg * 8 + q * 2 + e;
++          const bool ok = ki < n;
++          sc[e] = ok ? __fmul_rn(acc[e], scale) : -INFINITY;
++          sc[e + 2] = ok ? __fmul_rn(acc[e + 2], scale) : -INFINITY;
++        }
++        for (int hf = 0; hf < 2; ++hf) {
++          const float mx = quad_max(fmaxf(sc[hf * 2], sc[hf * 2 + 1]));
++          if (q == 0) red[(hh * 16 + hf * 8 + g) * 4 + kg] = mx;
++        }
++      }
++      __syncthreads();
++      if (t < HB * 4) {
++        float v = red[t];
++        v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 2));
++        v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 1));
++        if ((t & 3) == 0) stat[t / 4] = v;
++      }
++      __syncthreads();
++      float alpha[MT][2];
++      for (int i = 0; i < MT; ++i)
++        for (int hf = 0; hf < 2; ++hf) {
++          const float tm = stat[i * 16 + hf * 8 + g];
++          const bool active = tm != -INFINITY;
++          const float nm = active ? fmaxf(m[i][hf], tm) : m[i][hf];
++          alpha[i][hf] = active ? (m[i][hf] == -INFINITY ? 0.0f : glm_triton::exp_approx(m[i][hf] - nm)) : 1.0f;
++          if (i == hh) {
++            float p[2];
++            for (int e = 0; e < 2; ++e) {
++              const int64_t ki = first + kg * 8 + q * 2 + e;
++              const bool ok = ki < n;
++              p[e] = active && ok ? glm_triton::exp_approx(sc[hf * 2 + e] - nm) : 0.0f;
++            }
++            const int hr = i * 16 + hf * 8 + g, col = kg * 8 + q * 2;
++            *reinterpret_cast<__nv_bfloat162*>(ps + narrow(hr, col >> 3) + (col & 7)) = __floats2bfloat162_rn(p[0], p[1]);
++            const float s = quad_sum(p[0] + p[1]);
++            if (q == 0) red[hr * 4 + kg] = s;
++          }
++          m[i][hf] = nm;
++        }
++      __syncthreads();
++      if (t < HB * 4) {
++        float v = red[t];
++        v = v + __shfl_xor_sync(0xffffffffu, v, 2);
++        v = v + __shfl_xor_sync(0xffffffffu, v, 1);
++        if ((t & 3) == 0) stat[HB + t / 4] = v;
++      }
++      for (int i = 0; i < MT; ++i)
++        for (int j = 0; j < 8; ++j)
++          for (int e = 0; e < 4; ++e) o[i][j][e] = __fmul_rn(o[i][j][e], alpha[i][e / 2]);
++#pragma unroll
++      for (int k16 = 0; k16 < KT; k16 += 16) {
++        uint32_t a[MT][4];
++        for (int i = 0; i < MT; ++i) ldm4<false>(a[i], ps + narrow(i * 16 + (lane & 15), (k16 >> 3) + (lane >> 4)));
++#pragma unroll
++        for (int j = 0; j < 8; j += 2) {
++          uint32_t b[4];
++          ldm4<true>(b, kv + wide(k16 + (lane & 15), ((warp * 64 + j * 8) >> 3) + (lane >> 4)));
++          for (int i = 0; i < MT; ++i) {
++            glm_router::mma16816(o[i][j], a[i], b);
++            glm_router::mma16816(o[i][j + 1], a[i], b + 2);
++          }
++        }
++      }
++      __syncthreads();
++      for (int i = 0; i < MT; ++i)
++        for (int hf = 0; hf < 2; ++hf) l[i][hf] = __fmaf_rn(l[i][hf], alpha[i][hf], stat[HB + i * 16 + hf * 8 + g]);
++      if constexpr (FP8) {
++        if (tile + 2 < tiles) store8<LW, UPT>(raw, rsc, kvs, tile + 2, t);
++      } else if (tile + 2 < tiles) {
++        load_kv(tile + 2);
++      }
++      commit();
++    }
++    for (int i = 0; i < MT; ++i)
++      for (int hf = 0; hf < 2; ++hf) {
++        const float cm = m[i][hf], cl = l[i][hf], was = c == 0 ? -INFINITY : mm[i][hf];
++        const bool active = cl > 0.0f;
++        const float nm = active ? fmaxf(was, cm) : was;
++        const float b = active ? glm_triton::exp_approx(cm - nm) : 0.0f;
++        if (c == 0) {
++          for (int j = 0; j < 8; ++j)
++            for (int e = 0; e < 2; ++e) om[i][j][hf * 2 + e] = __fmaf_rn(b, o[i][j][hf * 2 + e], 0.0f);
++          lm[i][hf] = __fmaf_rn(b, cl, 0.0f);
++        } else {
++          const float a = active ? (was == -INFINITY ? 0.0f : glm_triton::exp_approx(was - nm)) : 1.0f;
++          for (int j = 0; j < 8; ++j)
++            for (int e = 0; e < 2; ++e)
++              om[i][j][hf * 2 + e] = __fmaf_rn(om[i][j][hf * 2 + e], a, __fmul_rn(b, o[i][j][hf * 2 + e]));
++          lm[i][hf] = __fmaf_rn(lm[i][hf], a, __fmul_rn(b, cl));
++        }
++        mm[i][hf] = nm;
++      }
++  }
++  for (int i = 0; i < MT; ++i)
++    for (int e = 0; e < 4; ++e) {
++      const int64_t hd = h0 + i * 16 + g + (e / 2) * 8;
++      if (hd >= heads) continue;
++      for (int j = 0; j < 8; ++j)
++        out[(r * heads + hd) * LW + warp * 64 + j * 8 + q * 2 + e % 2] =
++            __float2bfloat16_rn(glm_triton::div_full(om[i][j][e], lm[i][e / 2]));
++    }
++}
++
+ }  // namespace glm_attn
+ 
+ // Ling-3.1's forms on the latent: per-rank merge, a sink merge, q absorb and v expand at D-wide heads, rope, head gate.
+diff --git a/zig/kernels/cuda/glm_glue_attn.cuh b/zig/kernels/cuda/glm_glue_attn.cuh
+index 48433be8..577db191 100644
+--- a/zig/kernels/cuda/glm_glue_attn.cuh
++++ b/zig/kernels/cuda/glm_glue_attn.cuh
+@@ -159,3 +159,33 @@ extern "C" __global__ void __launch_bounds__(128)
+       }
+   }
+ }
++
++// Fused sparse prompt-chunk attention: a block handles a (row, HB heads), loops nch chunks and merges in registers.
++extern "C" __global__ void __launch_bounds__(256)
++    tf_glm_chunks_16_fused(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* tok, const int* cnt,
++                           __nv_bfloat16* out, int64_t rows, int64_t heads, int64_t w, float scale, int nch) {
++  glm_pdl::enter();
++  glm_attn::chunks_fused<16, false>(qa, lc, tok, cnt, rows, heads, w, scale, nullptr, out, nch);
++}
++extern "C" __global__ void __launch_bounds__(256)
++    tf_glm_chunks_32_fused(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* tok, const int* cnt,
++                           __nv_bfloat16* out, int64_t rows, int64_t heads, int64_t w, float scale, int nch) {
++  glm_pdl::enter();
++  glm_attn::chunks_fused<32, false>(qa, lc, tok, cnt, rows, heads, w, scale, nullptr, out, nch);
++}
++extern "C" __global__ void __launch_bounds__(256)
++    tf_glm_chunks_16_fp8_fused(const __nv_bfloat16* qa, const unsigned char* lc, const float* scales, const int* tok,
++                               const int* cnt, __nv_bfloat16* out, int64_t rows, int64_t heads, int64_t w, float scale,
++                               int nch) {
++  glm_pdl::enter();
++  glm_attn::chunks_fused<16, true>(qa, reinterpret_cast<const __nv_bfloat16*>(lc), tok, cnt, rows, heads, w, scale,
++                                   scales, out, nch);
++}
++extern "C" __global__ void __launch_bounds__(256)
++    tf_glm_chunks_32_fp8_fused(const __nv_bfloat16* qa, const unsigned char* lc, const float* scales, const int* tok,
++                               const int* cnt, __nv_bfloat16* out, int64_t rows, int64_t heads, int64_t w, float scale,
++                               int nch) {
++  glm_pdl::enter();
++  glm_attn::chunks_fused<32, true>(qa, reinterpret_cast<const __nv_bfloat16*>(lc), tok, cnt, rows, heads, w, scale,
++                                   scales, out, nch);
++}
+diff --git a/zig/src/families/glm/cuda_glue.zig b/zig/src/families/glm/cuda_glue.zig
+index 25ed50fc..25a8c017 100644
+--- a/zig/src/families/glm/cuda_glue.zig
++++ b/zig/src/families/glm/cuda_glue.zig
+@@ -89,6 +89,10 @@ pub const Kernels = struct {
+     chunks_32: cuda.Function,
+     chunks_16_fp8: cuda.Function,
+     chunks_32_fp8: cuda.Function,
++    chunks_16_fused: cuda.Function,
++    chunks_32_fused: cuda.Function,
++    chunks_16_fp8_fused: cuda.Function,
++    chunks_32_fp8_fused: cuda.Function,
+     merge: cuda.Function,
+     scores: cuda.Function,
+ 
+@@ -101,6 +105,10 @@ pub const Kernels = struct {
+         try k.chunks_32.allowDynamicShared(chunksSmem(32));
+         try k.chunks_16_fp8.allowDynamicShared(chunksSmem(16));
+         try k.chunks_32_fp8.allowDynamicShared(chunksSmem(32));
++        try k.chunks_16_fused.allowDynamicShared(chunksSmem(16));
++        try k.chunks_32_fused.allowDynamicShared(chunksSmem(32));
++        try k.chunks_16_fp8_fused.allowDynamicShared(chunksSmem(16));
++        try k.chunks_32_fp8_fused.allowDynamicShared(chunksSmem(32));
+         try k.latent_mma_kn.allowDynamicShared(latent_mma_smem[0]);
+         try k.latent_mma_nk.allowDynamicShared(latent_mma_smem[1]);
+         return k;
+diff --git a/zig/src/families/glm/cuda_latent.zig b/zig/src/families/glm/cuda_latent.zig
+index 75ecd379..a299f095 100644
+--- a/zig/src/families/glm/cuda_latent.zig
++++ b/zig/src/families/glm/cuda_latent.zig
+@@ -12,6 +12,7 @@ pub const heads_tile = 16;
+ pub const heads_tile_wide = 32;
+ pub const prompt_rows = 64;
+ pub const prompt_rb = 64;
++pub const chunk_threads = 256;
+ 
+ /// latent.head_block: a rank's 32 heads a program in prompt chunks (each key read once), 16 in decode windows.
+ pub fn headBlock(rows: usize) usize {
+@@ -137,7 +138,7 @@ pub fn latentWrite(set: glue.Set, stream: cuda.Stream, lat: u64, lat_stride: usi
+ }
+ 
+ /// The chunk partials of one attention call: po fp32 [nch][rows][heads][512], pm and pl fp32 [nch][rows][heads].
+-pub const Partials = struct { po: u64, pm: u64, pl: u64 };
++pub const Partials = struct { po: u64, pm: u64, pl: u64, rows: usize = 0 };
+ 
+ /// latent.attention: causal qa over the cache in `nch` 512-key chunks into out bf16; `dummy`: the merge's count i32.
+ pub fn attention(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, t: Table, pos: u64, p: Partials, out: u64, dummy: u64, rows: usize, heads: usize, lw: usize, nch: usize, scale: f32, hb: usize) !void {
+@@ -184,10 +185,36 @@ pub fn sparseAttention(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64,
+ 
+ pub fn sparseAttentionFormat(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, tokens: u64, counts: u64, w: usize, p: Partials, out: u64, rows: usize, heads: usize, lw: usize, scale: f32) !void {
+     const nch = chunksFor(w);
++    if (lw == latent_width and (fuses(p, nch, rows) or (rows >= prompt_rows and nch > 1))) {
++        return fused(set, stream, qa, cache, scales, tokens, counts, w, out, rows, heads, lw, nch, scale, headBlock(rows));
++    }
+     try chunks(set, stream, qa, cache, scales, t, 0, tokens, counts, p, rows, heads, lw, nch, w, scale, headBlockFor(rows, lw), true);
+     try merge(set, stream, p, out, counts, rows, heads, lw, nch, true);
+ }
+ 
++/// Whether a sparse call of `rows` rows over `nch` chunks merges in the kernel: its partials would not fit `p`.
++pub fn fuses(p: Partials, nch: usize, rows: usize) bool {
++    return p.rows != 0 and nch != 0 and rows > p.rows / nch;
++}
++
++/// Fused sparse launch: one block per (row, HB heads) loops all `nch` chunks and merges in registers; no partials.
++fn fused(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, tokens: u64, counts: u64, w: usize, out: u64, rows: usize, heads: usize, lw: usize, nch: usize, scale: f32, hb: usize) !void {
++    if (lw != latent_width) return error.LatentShape;
++    const kv8 = scales != 0;
++    const f = switch (hb) {
++        heads_tile => if (kv8) set.glue.chunks_16_fp8_fused else set.glue.chunks_16_fused,
++        heads_tile_wide => if (kv8) set.glue.chunks_32_fp8_fused else set.glue.chunks_32_fused,
++        else => return error.HeadBlock,
++    };
++    var a: cuda.Args = .{};
++    a.add(qa);
++    a.add(cache);
++    if (kv8) a.add(scales);
++    inline for (.{ tokens, counts, out, @as(i64, @intCast(rows)), @as(i64, @intCast(heads)), @as(i64, @intCast(w)), scale, @as(c_int, @intCast(nch)) }) |v| a.add(v);
++    const shared = if (hb == heads_tile_wide) glue.chunksSmem(heads_tile_wide) else glue.chunksSmem(heads_tile);
++    try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, hb) }, .block = .{ .x = chunk_threads }, .shared = shared }, stream, &a);
++}
++
+ /// The partials and out hold the latent alone (the roped columns score, the values are the latent's).
+ fn merge(set: glue.Set, stream: cuda.Stream, p: Partials, out: u64, counts: u64, rows: usize, heads: usize, lw: usize, nch: usize, sparse: bool) !void {
+     _ = try ropeOf(lw);
+diff --git a/zig/src/families/glm/cuda_state.zig b/zig/src/families/glm/cuda_state.zig
+index 7433374b..db442023 100644
+--- a/zig/src/families/glm/cuda_state.zig
++++ b/zig/src/families/glm/cuda_state.zig
+@@ -261,7 +261,7 @@ pub const Buffers = struct {
+         const part_rows = if (prefill) @min(rows, dsa_block.prompt_att_rows) else seg;
+         const nch = latent.chunksFor(@min(capacity, dense_reach) + seg);
+         const width: usize = c.keyWidth(); // a token list (sparse.Geometry.width)
+-        const partial_rows = @max(nch * part_rows, latent.chunksFor(width) * seg); // dense calls, or one sparse
++        const partial_rows = if (prefill and row == latent.latent_width) nch * part_rows else @max(nch * part_rows, latent.chunksFor(width) * seg); // dense calls, or one sparse (fused on prefill)
+         const np_max = capacity / c.kpool;
+         const sel = selectLs(rows, prefill, seg, np_max);
+         var mm: usize = 4;
+@@ -349,7 +349,7 @@ pub const Buffers = struct {
+                 .ol = p[28],
+                 .vn = p[29],
+                 .qi = p[30],
+-                .partials = .{ .po = p[31], .pm = p[32], .pl = p[33] },
++                .partials = .{ .po = p[31], .pm = p[32], .pl = p[33], .rows = partial_rows },
+                 .dummy = p[34],
+                 .select = .{ .scores = p[35], .ls = p[36], .li = p[37], .pools = p[38], .at = p[39], .bits_rows = sel.bits_rows },
+                 .tokens = p[40],

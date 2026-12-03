@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Copy to scripts/local.sh (gitignored). Exported environment variables always take precedence.
+# Every setting and its default lives in scripts/config.sh.
+
+# --- Two-Spark pair (ConnectX-7 direct link) -------------------------------------------------------------------------
+WORKER="user@10.0.0.2"                     # SSH target for rank 1 (key-based auth, passwordless)
+MASTER_IP="10.0.0.1"                       # Rank 0 IPv4 on the ConnectX-7 subnet
+NCCL_SOCKET_IFNAME="enp1s0f0np0"           # ConnectX-7 netdev on both Sparks
+NCCL_IB_HCA="rocep1s0f0,roceP2p1s0f0"      # Both PCIe RDMA devices of the cabled QSFP port
+NCCL_IB_GID_INDEX="3"                      # RoCE v2 GID index holding the port's IPv4
+PORT=8888
+
+# --- Weights & optional calibrated EXL3 K5/K6 dense pack -------------------------------------------------------------
+HF_CACHE="$HOME/.cache/huggingface"
+# DENSE_MODE=auto                          # auto: exl3-k6 if EXL3_DENSE_PACK is set, else q6
+# EXL3_DENSE_PACK="/root/.cache/huggingface/hub/models--local--glm53-dense-K6/snapshots/k6dense3/dense-exl3-4.05bpw.safetensors:/root/.cache/huggingface/hub/models--local--glm53-dense-K6/snapshots/k6dense3/dense-exl3-lmhead.safetensors"
+# DRAFTER=dflash2                          # dflash2 | mtp | none
+
+# --- Context & memory (1-flag switch: CONTEXT=512k or CONTEXT=1m) ----------------------------------------------------
+CONTEXT=512k                               # default 524288; set CONTEXT=1m (or 1048576) for 1M context
+KV=fp8
+KV_PAGES=1                                 # shared FP8 paged KV pool (~1.73M tok @ 512K, ~1.59M tok @ 1M)
+PARALLEL=4
+PROMPT_CACHE_GIB=10
+MEMORY_RESERVE_GIB=6.5
+
+# --- Optional extras -------------------------------------------------------------------------------------------------
+# THINKING=0                               # 0: --no-thinking (default), 1: thinking enabled by default
+# EFFORT_LINE=thinking                     # thinking: omit "Reasoning Effort: Max" when thinking=off
+# VISION=1
+# SERVE_EXTRA_ARGS=""

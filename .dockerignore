@@ -1,0 +1,6 @@
+*
+!patches/
+!patches/engine/
+!patches/engine/*.patch
+!templates/
+!templates/*.jinja

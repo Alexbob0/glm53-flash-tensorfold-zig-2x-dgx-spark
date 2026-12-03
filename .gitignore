@@ -1,0 +1,7 @@
+scripts/local.sh
+logs/
+*.log
+*.tar
+*.tar.gz
+rank.key
+.DS_Store
