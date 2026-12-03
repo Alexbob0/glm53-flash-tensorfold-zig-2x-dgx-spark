@@ -31,21 +31,62 @@ Measured on 2x ASUS Ascent GX10 (DGX Spark, GB10 `sm_121`, 121 GiB usable unifie
 
 ### Headline Comparison
 
-| Metric | **This recipe — 512K FP8 Paged (`exl3-k6`)** | This recipe — 384K unpaged (`exl3-k6`) | This recipe — `q6` built-in (pre-#81) | Legacy Python v0.6.0 (`v19s`, `exl3-k6`) |
-| --- | ---: | ---: | ---: | ---: |
-| **Decode — structured (median of 3)** | **104.6 tok/s** | 104.1 tok/s | 103.5 tok/s | 105.6 tok/s |
-| **Decode — prose EN (median of 3)** | **54.7 tok/s** | 54.2 tok/s | 53.5 tok/s | 54.8 tok/s |
-| **Decode — code FR (median of 3)** | **67.1 tok/s** | 66.5 tok/s | 71.0 tok/s | 73.6 tok/s |
-| **Cold solo prefill 64K** | **1,683 tok/s** (38.6 s) | 1,693 tok/s (38.2 s) | 1,545 tok/s | 1,707 tok/s (38.0 s) |
-| **Multi-turn 40K cache reuse** | **21.0 s cold / 1.2–1.6 s warm** (99% hit) | 20.9 s / 1.2–1.6 s (99%) | — | 1.4–2.0 s warm |
-| **Concurrent 100K prefill + live decode max gap** | **1.52 s** *(4.4x smoother)* | 1.60 s (1,217 tok/s) | — | 6.75 s (1,231 tok/s) |
-| **Vision (image + follow-up + tool)** | **5.8 / 0.2 / 5.0 / 1.5 s** (5/5 PASS) | 5.5 / 0.2 / 5.0 / 1.4 s | — | 7.4 / 0.4 / 5.1 / 1.4 s |
-| **Tool probe & French `end_of_turn`** | **PASS**, 1/48 (mean 0.85, min 0.65) | PASS, 1/48 (0.85 / 0.65) | PASS, 0/48 (0.89 / 0.62) | PASS, 0/48 (0.90 / 0.60) |
-| **Random seed (`T=1.0`, no seed)** | **3/3 distinct** | 3/3 distinct | — | 3/3 distinct |
-| **Warm restart time (cached digest)** | **90.8 s** | 98 s | — | — |
+| Metric | **This recipe — 512K FP8 Paged (`exl3-k6`)** | This recipe — 384K unpaged (`exl3-k6`) | This recipe — `q6` built-in (pre-#81) | MiaAI `1104` late-Nov TF 1.3.0 (`q8`, [#72](https://github.com/MiaAI-Lab/GLM-5.3-Flash-DGX-Sparks-1104/issues/72)) | Legacy Python v0.6.0 (`v19s`, `exl3-k6`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Decode — structured (median of 3)** | **104.6 tok/s** | 104.1 tok/s | 103.5 tok/s | ~89.7 tok/s | 105.6 tok/s |
+| **Decode — prose EN (median of 3)** | **54.7 tok/s** | 54.2 tok/s | 53.5 tok/s | ~34.5–39.5 tok/s | 54.8 tok/s |
+| **Decode — code FR (median of 3)** | **67.1 tok/s** | 66.5 tok/s | 71.0 tok/s | ~62.0 tok/s | 73.6 tok/s |
+| **Sustained c=4 decode (860 HumanEval samples, TTFT incl.)** | **101.5 tok/s agg** | — | — | 101.9–102.3 tok/s (256-tok probe) | — |
+| **Cold solo prefill 64K** | **1,683 tok/s** (38.6 s) | 1,693 tok/s (38.2 s) | 1,545 tok/s | 1,333–1,396 tok/s *(76K)* | 1,707 tok/s (38.0 s) |
+| **Cold solo prefill 458.7K (469,674 tok)** | **1,576 tok/s** (298.1 s) | — | — | ~1,341 tok/s *(304K)* | — |
+| **Multi-turn 40K cache reuse** | **21.0 s cold / 1.2–1.6 s warm** (99% hit) | 20.9 s / 1.2–1.6 s (99%) | — | 0.72–0.81 s *(2,048-tok grid)* | 1.4–2.0 s warm |
+| **Concurrent 100K prefill + live decode max gap** | **1.52 s** *(4.4x smoother)* | 1.60 s (1,217 tok/s) | — | — | 6.75 s (1,231 tok/s) |
+| **Vision (image + follow-up + tool)** | **5.8 / 0.2 / 5.0 / 1.5 s** (5/5 PASS) | 5.5 / 0.2 / 5.0 / 1.4 s | — | — | 7.4 / 0.4 / 5.1 / 1.4 s |
+| **Tool probe & French `end_of_turn`** | **PASS**, 1/48 (mean 0.85, min 0.65) | PASS, 1/48 (0.85 / 0.65) | PASS, 0/48 (0.89 / 0.62) | — | PASS, 0/48 (0.90 / 0.60) |
+| **Random seed (`T=1.0`, no seed)** | **3/3 distinct** | 3/3 distinct | — | — | 3/3 distinct |
+| **Warm restart time (cached digest)** | **90.8 s** | 98 s | — | — | — |
 
 > [!NOTE]
 > Decode uses the official TTFT-excluded median-of-3 protocol (`structured` count, `prose` hashmap EN, `code` FR). Cold prefill uses fresh non-cached prompts (`cached_tokens = 0`). Zero KV page leaks verified after every request (`kv pool idle: promised 0, free == total`).
+
+### Quality Verification (EXL3 K6 Dense + FP8 Paged KV Pool)
+
+All quality gates were measured directly against the live **512K FP8 paged (`exl3-k6`)** server:
+
+#### 1. Paired Per-Token NLL & Perplexity vs MiaAI BF16 / Q8 / Q6 Baselines
+
+Scored with MiaAI's [`nllpaired.py`](https://github.com/MiaAI-Lab/GLM-5.3-Flash-DGX-Sparks-1104/blob/main/docs/nllpaired.py) over the exact same **1,051 tokens across 12 domains** (`en_tech`, `en_narrative`, `python`, `zig`, `math`, `legal`, `dialogue`, `chinese`, `json`, `medical`, `history`, `instructions`; raw measurements archived in [docs/nll-zig-k6-paged512k.json](docs/nll-zig-k6-paged512k.json)):
+
+| Baseline (`MiaAI-Lab/1104/docs/`) | Baseline NLL | **This recipe (`exl3-k6` + FP8 paged)** | **Paired ΔNLL ± SE** | **ΔPPL** |
+| --- | ---: | ---: | ---: | ---: |
+| **BF16 dense** (`nll-baser7.json`) | `1.50609` | **`1.50505`** | **`-0.00104 ± 0.00563`** | **`-0.10%`** |
+| **Q8 dense + head** (`nll-q8base.json`) | `1.50609` | **`1.50505`** | **`-0.00104 ± 0.00563`** | **`-0.10%`** |
+| **Q8 head only** (`nll-headq8.json`) | `1.50659` | **`1.50505`** | **`-0.00154 ± 0.00558`** | **`-0.15%`** |
+| **Q6 RTN dense** (`nll-denseq6.json`) | `1.50565` | **`1.50505`** | **`-0.00060 ± 0.00568`** | **`-0.06%`** |
+
+On MiaAI's 4-passage + 10-question greedy gate (`quality.py`):
+- **MiaAI Q8 reference**: `NLL = 0.75353`, 10/10 greedy correct.
+- **MiaAI Q4 RTN** *(rejected on quality)*: `NLL = 0.80052` (`+0.04699`), 9/10 *(failed Q7: `yrasssecen`)*.
+- **This recipe (`exl3-k6` 4.05 bpw calibrated + FP8 paged)**: **`NLL = 0.75513`** (`+0.00160` — **30x closer to Q8 than RTN Q4**), **10/10 greedy exact**.
+
+#### 2. Execution-Verified Code Benchmark (HumanEval 164 + 8 French Tasks, 860 Samples)
+
+860 samples (`N=5` per task, `T=0.7`, thinking off, `c=4`), unit tests executed in an isolated `--network none` container, paired bootstrap 95% CI vs dense **BF16** baseline (`B-kit-bf16dense`):
+
+| Suite | Samples | **This recipe (`exl3-k6` + FP8 paged)** | Dense BF16 baseline | Δ (95% bootstrap CI) |
+| --- | ---: | ---: | ---: | ---: |
+| **HumanEval (164 tasks)** | 820 | **95.5%** | 96.3% | `-0.9 pts` `[-2.0, +0.1]` |
+| **French coding (8 tasks)** | 40 | **100.0%** | 100.0% | `+0.0 pts` `[+0.0, +0.0]` |
+| **Combined (172 tasks)** | **860** | **95.7%** | **96.5%** | **`-0.8 pts` `[-1.9, +0.1]`** |
+
+- **Zero tasks** with `|Δ| >= 0.4` across all 172 tasks; **identical clean termination** (`finish=stop: 859/860`, `length: 1/860`).
+- **Sustained `c=4` throughput**: `156,225` tokens in `1,539 s` (**`101.5 tok/s` aggregate**, TTFT included), 0 errors, 0 KV page leaks.
+
+#### 3. Long-Context, Concurrency & Structured Output Stress Tests
+
+- **458.7K-token 5-needle multi-depth recall (10% / 30% / 50% / 70% / 90%)**: `469,674` prompt tokens across **918 FP8 KV pages** at **`1,576 tok/s`** cold prefill (`298.1 s`) → **5/5 exact codes in order**, clean `finish=stop` (53 tokens), `kv pool idle: promised 0, free 3388 == total 3388`.
+- **4-stream concurrent shared-prefix isolation & anti-loop (`#68/#69` stress)**: 4 parallel sessions colliding on a warmed `37,138`-token prefix with distinct per-session secrets across 2 turns → **4/4 PASS**, **0 cross-session leaks**, **0 repetition loops**, turn 2 in `0.9–1.1 s` (`99.9%` cache hit).
+- **Strict `xgrammar` JSON Schema**: **PASS** (`0.75 s`, `finish=stop`).
 
 ### 512K vs 1M Context Capacity (FP8 Paged KV Pool)
 
