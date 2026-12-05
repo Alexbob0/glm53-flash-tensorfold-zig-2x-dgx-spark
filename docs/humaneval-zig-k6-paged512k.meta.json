@@ -1,0 +1,120 @@
+{
+ "tag": "zig-k6-v3-paged512k",
+ "base": "http://127.0.0.1:8888",
+ "model": "dgx-spark",
+ "N": 5,
+ "temp": 0.7,
+ "conc": 4,
+ "maxtok": 1024,
+ "jobs": 860,
+ "wall_s": 1539,
+ "tokens": 156225,
+ "models": {
+  "object": "list",
+  "data": [
+   {
+    "id": "GLM-5.3-Flash-EXL3",
+    "object": "model",
+    "created": 1796322253,
+    "owned_by": "tensorfold",
+    "capabilities": {
+     "text_generation": true,
+     "context_fitted": false,
+     "call_gates": false,
+     "loop_guard": true,
+     "thinking_budget": true,
+     "reasoning": true,
+     "reasoning_optional": false,
+     "answer_limit": true,
+     "structures": true,
+     "logprobs": false,
+     "penalties": false,
+     "prompt_logprobs": true,
+     "prompt_cache": true,
+     "cache_salt": true,
+     "warm_turns": false,
+     "plain_only": false,
+     "decides": false,
+     "pictures": false,
+     "greedy_only": false,
+     "slide_conversations": false,
+     "folded_memory": false,
+     "pocket_usage": false,
+     "vision": true,
+     "speech": false,
+     "embeddings": false,
+     "readouts": false,
+     "rerank": false,
+     "thinking_switch": true,
+     "thinking_applicable": true
+    },
+    "context_length": 524288,
+    "max_model_len": 524288,
+    "reasoning": {
+     "default_enabled": false,
+     "supported_efforts": [
+      "max",
+      "high",
+      "low"
+     ]
+    },
+    "input_types": [
+     "text",
+     "image"
+    ]
+   },
+   {
+    "id": "dgx-spark",
+    "object": "model",
+    "created": 1796322253,
+    "owned_by": "tensorfold",
+    "capabilities": {
+     "text_generation": true,
+     "context_fitted": false,
+     "call_gates": false,
+     "loop_guard": true,
+     "thinking_budget": true,
+     "reasoning": true,
+     "reasoning_optional": false,
+     "answer_limit": true,
+     "structures": true,
+     "logprobs": false,
+     "penalties": false,
+     "prompt_logprobs": true,
+     "prompt_cache": true,
+     "cache_salt": true,
+     "warm_turns": false,
+     "plain_only": false,
+     "decides": false,
+     "pictures": false,
+     "greedy_only": false,
+     "slide_conversations": false,
+     "folded_memory": false,
+     "pocket_usage": false,
+     "vision": true,
+     "speech": false,
+     "embeddings": false,
+     "readouts": false,
+     "rerank": false,
+     "thinking_switch": true,
+     "thinking_applicable": true
+    },
+    "context_length": 524288,
+    "max_model_len": 524288,
+    "reasoning": {
+     "default_enabled": false,
+     "supported_efforts": [
+      "max",
+      "high",
+      "low"
+     ]
+    },
+    "input_types": [
+     "text",
+     "image"
+    ]
+   }
+  ]
+ },
+ "date": "2026-12-03 19:24"
+}

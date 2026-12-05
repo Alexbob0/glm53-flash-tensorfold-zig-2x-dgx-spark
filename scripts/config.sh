@@ -9,6 +9,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _ENV_OVERRIDE_VARS=(
   WORKER MASTER_IP PORT NCCL_PORT NCCL_SOCKET_IFNAME NCCL_IB_HCA NCCL_IB_GID_INDEX TF_ROCE_HCA
   BASE_IMAGE IMAGE CONTAINER_NAME HF_CACHE STATE_DIR MODEL_PATH DRAFTER_PATH DRAFTER
+  MODEL_REPO DRAFTER_REPO DENSE_PACK_REPO
   CONTEXT PARALLEL MAX_TOKENS KV KV_PAGES PROMPT_CACHE_GIB MEMORY_RESERVE_GIB
   DENSE_MODE EXL3_DENSE_PACK REQUEST_STARTS CHUNK_SOLO L2PF DRAFT_CONFIDENCE
   ROCE_MAX_KB PIN_ECORES ECORE_CPUS EFFORT_LINE THINKING VISION VISION_MAX_IMAGES
@@ -84,13 +85,14 @@ PROMPT_CACHE_GIB="${PROMPT_CACHE_GIB:-10}"
 MEMORY_RESERVE_GIB="${MEMORY_RESERVE_GIB:-6.5}"
 
 # Dense projections:
-#   auto    -> uses exl3-k6 if EXL3_DENSE_PACK is set, otherwise q6 (built-in TensorFold glm_mm6)
-#   exl3-k6 -> calibrated EXL3 K5/K6 dense pack via TF_GLM_DENSE_EXL3 (requires EXL3_DENSE_PACK)
+#   auto    -> uses exl3-k6 if EXL3_DENSE_PACK is set or DENSE_PACK_REPO is cached, otherwise q6 (built-in glm_mm6)
+#   exl3-k6 -> calibrated EXL3 K5/K6 dense pack via TF_GLM_DENSE_EXL3 (auto-resolved from DENSE_PACK_REPO or EXL3_DENSE_PACK)
 #   q6      -> built-in 6-bit dense + lm_head (TF_GLM_DENSE_BITS=6 TF_GLM_HEAD_BITS=6)
 #   q8      -> built-in 8-bit dense + lm_head (TF_GLM_DENSE_BITS=8 TF_GLM_HEAD_BITS=8)
 #   bf16    -> unquantized BF16 dense layers
 DENSE_MODE="${DENSE_MODE:-auto}"
-EXL3_DENSE_PACK="${EXL3_DENSE_PACK:-}"           # colon-separated container paths to EXL3 dense safetensors
+DENSE_PACK_REPO="${DENSE_PACK_REPO:-Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold}"
+EXL3_DENSE_PACK="${EXL3_DENSE_PACK:-}"           # optional explicit colon-separated container paths to EXL3 dense safetensors
 
 # Engine tuning
 REQUEST_STARTS="${REQUEST_STARTS:-1}"

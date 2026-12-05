@@ -42,6 +42,16 @@ if [[ "$DRAFTER" == "dflash2" && -z "$DRAFTER_PATH" ]]; then
   fi
 fi
 
+# Auto-resolve calibrated EXL3 K6 dense pack from HF cache when EXL3_DENSE_PACK is unset
+if [[ -z "$EXL3_DENSE_PACK" && ( "$DENSE_MODE" == "auto" || "$DENSE_MODE" == "exl3-k6" ) ]]; then
+  if _dp="$(resolve_hf_snapshot "$DENSE_PACK_REPO")"; then
+    _dp_host="${HF_CACHE}${_dp#/root/.cache/huggingface}"
+    if [[ -f "$_dp_host/dense-exl3-4.05bpw.safetensors" && -f "$_dp_host/dense-exl3-lmhead.safetensors" ]]; then
+      EXL3_DENSE_PACK="${_dp}/dense-exl3-4.05bpw.safetensors:${_dp}/dense-exl3-lmhead.safetensors"
+    fi
+  fi
+fi
+
 # Resolve DENSE_MODE=auto
 if [[ "$DENSE_MODE" == "auto" ]]; then
   if [[ -n "$EXL3_DENSE_PACK" ]]; then
@@ -138,7 +148,7 @@ esac
 case "$DENSE_MODE" in
   exl3-k6)
     if [[ -z "$EXL3_DENSE_PACK" ]]; then
-      echo "[start] ERROR: DENSE_MODE=exl3-k6 requires EXL3_DENSE_PACK to be set." >&2
+      echo "[start] ERROR: DENSE_MODE=exl3-k6 requires $DENSE_PACK_REPO in $HF_CACHE (hf download $DENSE_PACK_REPO) or EXL3_DENSE_PACK to be set." >&2
       exit 2
     fi
     ENV_ARGS+=(-e TF_GLM_DENSE_EXL3="$EXL3_DENSE_PACK" -e TF_GLM_DENSE_BITS=16 -e TF_GLM_HEAD_BITS=16)

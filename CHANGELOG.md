@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-05 — Hugging Face Dense Pack Auto-Detection & Upstream PR Links (`v1.3.8-exl3-paged.1`)
+
+- **Plug-and-play EXL3 K6 dense add-on**: published [`Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`](https://huggingface.co/Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold) (5.45 GiB, 316 modules, MIT) on Hugging Face; `start.sh` now auto-detects it from `HF_CACHE` when `DENSE_MODE=auto` or `exl3-k6` (falling back to built-in `q6` if absent).
+- **Zero-trust rebuild tool**: added [`tools/dense_exl3_pack.py`](tools/dense_exl3_pack.py) to rebuild the dense pack directly from `turboderp/GLM-5.3-Flash-exl3` via HTTP byte-range reads.
+- **Archived HumanEval raw proofs**: added `docs/humaneval-zig-k6-paged512k.score.json` and `docs/humaneval-zig-k6-paged512k.meta.json` (860 samples) alongside `docs/nll-zig-k6-paged512k.json`.
+- **Upstream PRs**: linked `ashhart/TensorFold` PRs `#6249`, `#6250`, and `#6251` in `README.md`.
+
 ## 2026-12-03 — Initial Public Release (`v1.3.8-exl3-paged`)
 
 - **Engine base**: `ashhart/TensorFold` `v1.3.8` @ `0ca16774654ed7ca0635055cbad0f5f2466a40d8` compiled with Zig `0.17.0` for `sm_121` (GB10).

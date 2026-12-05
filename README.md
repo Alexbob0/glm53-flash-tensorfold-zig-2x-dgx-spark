@@ -10,7 +10,7 @@
 This recipe serves **GLM-5.3-Flash** from its 4 bpw EXL3 checkpoint on **two NVIDIA DGX Sparks** (GB10, 128 GB / 121 GiB usable unified memory each) at tensor parallel 2 over ConnectX-7 RoCEv2. It combines:
 
 - **TensorFold v1.3.8+ native Zig/CUDA** (`sm_121`) with RoCE all-gather, `TF_GLM_REQUEST_STARTS=1` exact message-boundary prompt cache, `TF_GLM_L2PF=1`, and persistent checkpoint digest caching (~91 s restarts).
-- **Calibrated EXL3 dense projections (`TF_GLM_DENSE_EXL3`)**: loads 316 calibrated K5/K6 EXL3 dense weights (`strips` layout, grouped 4/5/6-bit `tf_exl3_group5` decode, and fused Tensor Core `pfdense` prefill) — or falls back cleanly to built-in `q6`/`q8`/`bf16` when no dense pack is supplied.
+- **Calibrated EXL3 dense projections (`TF_GLM_DENSE_EXL3`)**: loads 316 calibrated K5/K6 EXL3 dense weights (`strips` layout, grouped 4/5/6-bit `tf_exl3_group5` decode, and fused Tensor Core `pfdense` prefill) from [`Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`](https://huggingface.co/Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold) (5.45 GiB add-on) — or falls back cleanly to built-in `q6`/`q8`/`bf16` when not cached. TensorFold's **byte-exact** runtime execution and speculative verification remain intact.
 - **FP8 E4M3 shared paged KV pool (`TF_KV_PAGES=on`)** with **fused sparse prompt-chunk attention (`chunks_{16,32}_fp8_paged_fused`)**, vectorized 8-byte `uint2` loads + 2-tile prefetch, and zero padding (`6.80 KiB/token`, `3.40 MiB` per 512-token page).
 - **1-flag 512K ↔ 1M context switch**: defaults to **512K** (`~1.73M` shared KV tokens + `10 GiB` prompt cache), switches to **1M** (`~1.59M` shared KV tokens + `10 GiB` prompt cache) with `CONTEXT=1m ./start.sh restart`.
 
@@ -71,7 +71,7 @@ On MiaAI's 4-passage + 10-question greedy gate (`quality.py`):
 
 #### 2. Execution-Verified Code Benchmark (HumanEval 164 + 8 French Tasks, 860 Samples)
 
-860 samples (`N=5` per task, `T=0.7`, thinking off, `c=4`), unit tests executed in an isolated `--network none` container, paired bootstrap 95% CI vs dense **BF16** baseline (`B-kit-bf16dense`):
+860 samples (`N=5` per task, `T=0.7`, thinking off, `c=4`), unit tests executed in an isolated `--network none` container, paired bootstrap 95% CI vs dense **BF16** baseline (`B-kit-bf16dense`; raw per-sample scores archived in [docs/humaneval-zig-k6-paged512k.score.json](docs/humaneval-zig-k6-paged512k.score.json) and [docs/humaneval-zig-k6-paged512k.meta.json](docs/humaneval-zig-k6-paged512k.meta.json)):
 
 | Suite | Samples | **This recipe (`exl3-k6` + FP8 paged)** | Dense BF16 baseline | Δ (95% bootstrap CI) |
 | --- | ---: | ---: | ---: | ---: |
@@ -101,9 +101,13 @@ Every 512-token page is **3.40 MiB** (`6.80 KiB/token`, **0.0% padding**), dynam
 
 ---
 
-## Patch Stack (`patches/engine/`)
+## Patch Stack (`patches/engine/`) & Upstream PRs
 
-All 8 patches apply cleanly in order to `ashhart/TensorFold` @ `0ca16774654ed7ca0635055cbad0f5f2466a40d8`:
+All 8 patches apply cleanly in order to `ashhart/TensorFold` @ `0ca16774654ed7ca0635055cbad0f5f2466a40d8`. The new capabilities have been submitted upstream to `ashhart/TensorFold` as three independent PRs:
+
+- **PR [#6249](https://github.com/ashhart/TensorFold/pull/6249)** — opt-in calibrated EXL3 dense projections (`TF_GLM_DENSE_EXL3`, `pfdense` prefill + `group5` decode) (`0001`, `0006`)
+- **PR [#6250](https://github.com/ashhart/TensorFold/pull/6250)** — FP8 E4M3 KV cache on shared KV pages (`TF_KV_PAGES=on`) (`0008`)
+- **PR [#6251](https://github.com/ashhart/TensorFold/pull/6251)** — vectorized E4M3 key loads, opt-in Tensor Core `absorb-MMA`, and fused sparse prompt chunks (`0004`, `0005`, `0007`)
 
 | Patch | What it does | Origin / Reference |
 | --- | --- | --- |
@@ -126,7 +130,7 @@ All 8 patches apply cleanly in order to `ashhart/TensorFold` @ `0ca16774654ed7ca
 - Cached weights on **both** Sparks (identical paths under `HF_CACHE`):
   - **Model**: [`Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold`](https://huggingface.co/Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold) (~164 GiB)
   - **Drafter**: [`incoai/GLM-5.3-Flash-DFlash2`](https://huggingface.co/incoai/GLM-5.3-Flash-DFlash2) *(CC BY-NC-ND 4.0 — research/evaluation; for commercial use set `DRAFTER=mtp` or `DRAFTER=none`)*
-  - **Optional calibrated EXL3 dense pack (`DENSE_MODE=exl3-k6`)**: colon-separated safetensors paths in `EXL3_DENSE_PACK` (see [`Alexbob0/glm53-flash-dense-exl3-tp2`](https://github.com/Alexbob0/glm53-flash-dense-exl3-tp2)). If unset, `DENSE_MODE=auto` automatically uses TensorFold's built-in `q6` (`TF_GLM_DENSE_BITS=6`, `TF_GLM_HEAD_BITS=6`).
+  - **Optional calibrated EXL3 dense add-on (`DENSE_MODE=exl3-k6`, 5.45 GiB)**: [`Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`](https://huggingface.co/Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold) (`hf download Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold` on both Sparks — auto-detected by `DENSE_MODE=auto`), or rebuild it directly from `turboderp/GLM-5.3-Flash-exl3` via HTTP byte-range reads with [`tools/dense_exl3_pack.py`](tools/dense_exl3_pack.py). If not cached and `EXL3_DENSE_PACK` is unset, `DENSE_MODE=auto` automatically falls back to TensorFold's built-in `q6` (`TF_GLM_DENSE_BITS=6`, `TF_GLM_HEAD_BITS=6`).
 
 ---
 
@@ -141,7 +145,7 @@ All 8 patches apply cleanly in order to `ashhart/TensorFold` @ `0ca16774654ed7ca
 | `PARALLEL` | `4` | Max concurrent streams sharing the KV pool. |
 | `PROMPT_CACHE_GIB` | `10` | Device memory reserved for kept prompt states (with `TF_GLM_REQUEST_STARTS=1`). |
 | `MEMORY_RESERVE_GIB` | `6.5` | Unified-memory headroom left for the OS on each Spark. |
-| `DENSE_MODE` | `auto` | `auto` (`exl3-k6` if `EXL3_DENSE_PACK` is set, else `q6`), `exl3-k6`, `q6`, `q8`, or `bf16`. |
+| `DENSE_MODE` | `auto` | `auto` (`exl3-k6` if `DENSE_PACK_REPO` is cached or `EXL3_DENSE_PACK` is set, else `q6`), `exl3-k6`, `q6`, `q8`, or `bf16`. |
 | `DRAFTER` | `dflash2` | `dflash2` (4-bit block drafter), `mtp` (checkpoint native MTP head), or `none`. |
 | `DRAFT_CONFIDENCE` | `0.7` | Cumulative DFlash2 draft cutoff (`TF_GLM_DRAFT_CONFIDENCE`). |
 | `PIN_ECORES` | `1` | Pins host process to GB10 Cortex-A725 E-cores (`0-4,10-14`), reducing decode jitter. |
