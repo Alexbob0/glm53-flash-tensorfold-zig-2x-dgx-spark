@@ -78,7 +78,7 @@ Copyright (c) 2025 Turboderp. No ExLlamaV3 source code is included here.
 | Component | License | Note |
 | --- | --- | --- |
 | GLM-5.3-Flash EXL3 checkpoint (`Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold`) | Apache-2.0 (quant) / MIT (Z.ai base) | Not in this repository |
-| Optional EXL3 dense add-on (`BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`, EAQ Dense v2 quantized directly from `Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold` BF16 dense tensors — zero third-party dense quant weights) | MIT | Not in this repository; reproducible via `tools/quantize_dense_eaq.py` |
+| Optional EXL3 dense add-on (`BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`, EAQ Dense v3 — 6.26 GiB, 6.87 bpw avg, quantized directly from `Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold` BF16 dense tensors on 100% real text — zero third-party dense quant weights) | MIT | Not in this repository; reproducible via `tools/quantize_dense_eaq_v3.py` |
 | **DFlash2 drafter weights (`incoai/GLM-5.3-Flash-DFlash2`)** | **CC BY-NC-ND 4.0** | **Research/evaluation only; commercial use requires a license from Inco AI. Not redistributed here** |
 | xgrammar v0.2.8 | Apache-2.0 | Built into image |
 | libjpeg-turbo 3.1.4.1 | BSD-style / zlib | Built into image |

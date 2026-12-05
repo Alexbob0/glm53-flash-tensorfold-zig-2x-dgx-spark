@@ -1,0 +1,24 @@
+{
+ "label": "zig-eaq-v3",
+ "nll": 0.7450683741893583,
+ "nll_error": null,
+ "nll_per_passage": [
+  0.5284703572591146,
+  0.7621725215468296,
+  0.2610083685980903,
+  2.1824238721062157
+ ],
+ "answers_sha": "cd2b0bb429f4",
+ "answers": [
+  "69",
+  "Canberra",
+  "s[::-1]",
+  "0.9",
+  "Photosynthesis",
+  "17",
+  "yranecessen",
+  "A mutex protects against race conditions by ensuring only one thread accesses a shared resource at a time.",
+  "12",
+  "K"
+ ]
+}

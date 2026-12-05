@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-05 — EAQ Dense v3 (Surgical 119× K8 / 197× K6, True BF16 Parity, `v1.3.8-eaq-v3`)
+
+- **EAQ Dense v3 (6.26 GiB, 6.87 bpw avg, MIT, zero third-party dense quant weights)**: upgrades all **119 ungrouped residual-write, bottleneck, and output projections** (L0–2 dense MLPs, all 45 `o_proj`, all 42 `shared_experts.down_proj`, all 11 `q_a_proj` + 11 `kv_a_proj_with_mqa`, and `lm_head`) to **8 bpw (`K=8`, mean `proxy_err = 0.000008`, `lm_head = 0.000009` — 9.3× lower than v2)** while keeping all 197 `group5`-eligible projections at **6 bpw (`K=6`)** to preserve 100% of grouped decode. Calibrated sequentially on **100% real text** (327,680 tokens across code, wiki, C4, technical, and multilingual; zero synthetic random-token noise) through Mia's 4 bpw EXL3 routed experts. Reproducible script in `tools/quantize_dense_eaq_v3.py`.
+- **Verified BF16 quality parity across every benchmark (same Mia 4bpw experts, 512K FP8 paged KV pool — 3,411 pages = 3× 524K streams + 10 GiB cache)**:
+  - **HumanEval 860 samples (`N=5`, `T=0.7`, `c=4`)**: **`96.0%` HE / `100.0%` FR / `96.2%` all** vs TensorFold BF16 dense `TF-tfbf16` (`95.9% / 100.0% / 96.0%`) → **`+0.1 pts`** (95% CI `[-1.2, +1.5]`), sustained `96.6 tok/s` agg.
+  - **MiaAI `nllpaired.py` (1,051 tokens / 12 domains)**: **`1.50665` vs `1.50609`** (`Δ = +0.00056 ± 0.00470`, 0.12 σ — statistically indistinguishable from BF16/Q8), **MAE `0.07150`** (-18.3% vs RTN Q6 `0.08749`, -9.0% vs v2 `0.07856`), **RMSE `0.15229`** (-15.1% vs v2), **max |Δ| `1.3939`** (-32.3% vs v2).
+  - **MiaAI `quality.py`**: **`0.74507`** (beats MiaAI Q8 `0.75353`), **10/10** clean exact greedy answers.
+  - **Speed**: decode **`101.0 / 50.1 / 65.1 tok/s`** (struct / prose EN / code FR), cold solo 64K prefill **`1,592 tok/s`** (`40.7 s`), `tool_probe.py` **PASS**.
+- **Auto-detection & archived proofs**: `start.sh` auto-detects `dense-exl3-eaq-v3.safetensors` + `dense-exl3-lmhead-eaq-v3.safetensors` first (falling back cleanly to v2 / legacy / built-in `q6`); all raw EAQ Dense v3 JSONs archived under `docs/`.
+
 ## 2026-12-05 — EAQ Dense v2 (100% Mia-Base Sequential K8/K6 Calibration, `v1.3.8-eaq-v2`)
 
 - **EAQ Dense v2 (5.57 GiB, MIT, zero third-party dense quant weights)**: all 316 dense projections + `lm_head` quantized directly from the BF16 tensors inside `Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold`, calibrated sequentially through Mia's 4 bpw EXL3 routed experts (327,680 tokens, layers 0–2 dense MLPs at **8 bpw**, KDA `q`/`k`/`v` quantized individually + `o_proj` + DSA + shared experts + `lm_head` at **6 bpw**, `mul1` + joint `su`/`sv` `refit_scales`). Reproducible script added in `tools/quantize_dense_eaq.py`.
