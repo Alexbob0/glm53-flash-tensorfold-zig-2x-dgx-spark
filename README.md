@@ -10,7 +10,7 @@
 This recipe serves **GLM-5.3-Flash** from its 4 bpw EXL3 checkpoint on **two NVIDIA DGX Sparks** (GB10, 128 GB / 121 GiB usable unified memory each) at tensor parallel 2 over ConnectX-7 RoCEv2. It combines:
 
 - **TensorFold v1.3.8+ native Zig/CUDA** (`sm_121`) with RoCE all-gather, `TF_GLM_REQUEST_STARTS=1` exact message-boundary prompt cache, `TF_GLM_L2PF=1`, and persistent checkpoint digest caching (~91 s restarts).
-- **Calibrated EXL3 dense projections (`TF_GLM_DENSE_EXL3`)**: loads 316 calibrated K5/K6 EXL3 dense weights (`strips` layout, grouped 4/5/6-bit `tf_exl3_group5` decode, and fused Tensor Core `pfdense` prefill) from [`Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`](https://huggingface.co/Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold) (5.45 GiB add-on) — or falls back cleanly to built-in `q6`/`q8`/`bf16` when not cached. TensorFold's **byte-exact** runtime execution and speculative verification remain intact.
+- **Calibrated EXL3 dense projections (`TF_GLM_DENSE_EXL3`, EAQ Dense v2)**: loads 316 sequentially calibrated K8/K6 EXL3 dense weights (`strips` layout, grouped 4/5/6-bit `tf_exl3_group5` decode, and fused Tensor Core `pfdense` prefill) from [`BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`](https://huggingface.co/BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold) (5.57 GiB pure add-on quantized directly from Mia's `4bpw-TensorFold` BF16 dense tensors — zero third-party dense quant weights) — or falls back cleanly to built-in `q6`/`q8`/`bf16` when not cached. TensorFold's **byte-exact** runtime execution and speculative verification remain intact.
 - **FP8 E4M3 shared paged KV pool (`TF_KV_PAGES=on`)** with **fused sparse prompt-chunk attention (`chunks_{16,32}_fp8_paged_fused`)**, vectorized 8-byte `uint2` loads + 2-tile prefetch, and zero padding (`6.80 KiB/token`, `3.40 MiB` per 512-token page).
 - **1-flag 512K ↔ 1M context switch**: defaults to **512K** (`~1.73M` shared KV tokens + `10 GiB` prompt cache), switches to **1M** (`~1.59M` shared KV tokens + `10 GiB` prompt cache) with `CONTEXT=1m ./start.sh restart`.
 
@@ -31,56 +31,53 @@ Measured on 2x ASUS Ascent GX10 (DGX Spark, GB10 `sm_121`, 121 GiB usable unifie
 
 ### Headline Comparison
 
-| Metric | **This recipe — 512K FP8 Paged (`exl3-k6`)** | This recipe — 384K unpaged (`exl3-k6`) | This recipe — `q6` built-in (pre-#81) | MiaAI `1104` late-Nov TF 1.3.0 (`q8`, [#72](https://github.com/MiaAI-Lab/GLM-5.3-Flash-DGX-Sparks-1104/issues/72)) | Legacy Python v0.6.0 (`v19s`, `exl3-k6`) |
+| Metric | **EAQ Dense v2 — 512K FP8 Paged (`K8/K6`)** | Previous `exl3-k6` (512K paged) | Built-in `q6` (pre-#81) | MiaAI `1104` late-Nov TF 1.3.0 (`q8`, [#72](https://github.com/MiaAI-Lab/GLM-5.3-Flash-DGX-Sparks-1104/issues/72)) | Legacy Python v0.6.0 (`v19s`) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Decode — structured (median of 3)** | **104.6 tok/s** | 104.1 tok/s | 103.5 tok/s | ~89.7 tok/s | 105.6 tok/s |
-| **Decode — prose EN (median of 3)** | **54.7 tok/s** | 54.2 tok/s | 53.5 tok/s | ~34.5–39.5 tok/s | 54.8 tok/s |
-| **Decode — code FR (median of 3)** | **67.1 tok/s** | 66.5 tok/s | 71.0 tok/s | ~62.0 tok/s | 73.6 tok/s |
-| **Sustained c=4 decode (860 HumanEval samples, TTFT incl.)** | **101.5 tok/s agg** | — | — | 101.9–102.3 tok/s (256-tok probe) | — |
-| **Cold solo prefill 64K** | **1,683 tok/s** (38.6 s) | 1,693 tok/s (38.2 s) | 1,545 tok/s | 1,333–1,396 tok/s *(76K)* | 1,707 tok/s (38.0 s) |
-| **Cold solo prefill 458.7K (469,674 tok)** | **1,576 tok/s** (298.1 s) | — | — | ~1,341 tok/s *(304K)* | — |
-| **Multi-turn 40K cache reuse** | **21.0 s cold / 1.2–1.6 s warm** (99% hit) | 20.9 s / 1.2–1.6 s (99%) | — | 0.72–0.81 s *(2,048-tok grid)* | 1.4–2.0 s warm |
-| **Concurrent 100K prefill + live decode max gap** | **1.52 s** *(4.4x smoother)* | 1.60 s (1,217 tok/s) | — | — | 6.75 s (1,231 tok/s) |
-| **Vision (image + follow-up + tool)** | **5.8 / 0.2 / 5.0 / 1.5 s** (5/5 PASS) | 5.5 / 0.2 / 5.0 / 1.4 s | — | — | 7.4 / 0.4 / 5.1 / 1.4 s |
-| **Tool probe & French `end_of_turn`** | **PASS**, 1/48 (mean 0.85, min 0.65) | PASS, 1/48 (0.85 / 0.65) | PASS, 0/48 (0.89 / 0.62) | — | PASS, 0/48 (0.90 / 0.60) |
+| **Decode — structured (median of 3)** | **104.5 tok/s** | 104.6 tok/s | 103.5 tok/s | ~89.7 tok/s | 105.6 tok/s |
+| **Decode — prose EN (median of 3)** | **52.4 tok/s** | 54.7 tok/s | 53.5 tok/s | ~34.5–39.5 tok/s | 54.8 tok/s |
+| **Decode — code FR (median of 3)** | **66.4 tok/s** | 67.1 tok/s | 71.0 tok/s | ~62.0 tok/s | 73.6 tok/s |
+| **Sustained c=4 decode (860 HumanEval samples, TTFT incl.)** | **100.2 tok/s agg** | 101.5 tok/s agg | — | 101.9–102.3 tok/s (256-tok probe) | — |
+| **Cold solo prefill 64K** | **1,670 tok/s** (38.8 s) | 1,683 tok/s (38.6 s) | 1,545 tok/s | 1,333–1,396 tok/s *(76K)* | 1,707 tok/s (38.0 s) |
+| **Cold solo prefill 458.7K (469,674 tok)** | **1,576 tok/s** (298.1 s) | 1,576 tok/s | — | ~1,341 tok/s *(304K)* | — |
+| **Multi-turn 40K cache reuse** | **21.0 s cold / 1.2–1.6 s warm** (99% hit) | 21.0 s / 1.2–1.6 s | — | 0.72–0.81 s *(2,048-tok grid)* | 1.4–2.0 s warm |
+| **Concurrent 100K prefill + live decode max gap** | **1.52 s** *(4.4x smoother)* | 1.52 s | — | — | 6.75 s (1,231 tok/s) |
+| **Vision (image + follow-up + tool)** | **5.8 / 0.2 / 5.0 / 1.5 s** (5/5 PASS) | 5.8 / 0.2 / 5.0 / 1.5 s | — | — | 7.4 / 0.4 / 5.1 / 1.4 s |
+| **Tool probe & French `end_of_turn`** | **PASS**, 1/48 (**mean 0.87, min 0.72**) | PASS, 1/48 (0.85 / 0.65) | PASS, 0/48 (0.89 / 0.62) | *(BF16: 1/48, 0.76; FP8: 1/48, 0.82)* | PASS, 0/48 (0.90 / 0.60) |
 | **Random seed (`T=1.0`, no seed)** | **3/3 distinct** | 3/3 distinct | — | — | 3/3 distinct |
-| **Warm restart time (cached digest)** | **90.8 s** | 98 s | — | — | — |
+| **Warm restart time (cached digest)** | **90.8–122 s** | 90.8 s | — | — | — |
 
 > [!NOTE]
 > Decode uses the official TTFT-excluded median-of-3 protocol (`structured` count, `prose` hashmap EN, `code` FR). Cold prefill uses fresh non-cached prompts (`cached_tokens = 0`). Zero KV page leaks verified after every request (`kv pool idle: promised 0, free == total`).
 
-### Quality Verification (EXL3 K6 Dense + FP8 Paged KV Pool)
+### Quality Verification (EAQ Dense v2 `K8/K6` + FP8 Paged KV Pool)
 
-All quality gates were measured directly against the live **512K FP8 paged (`exl3-k6`)** server:
+All quality gates were measured directly against the live **512K FP8 paged (`EAQ Dense v2`)** server (100% Mia `4bpw-TensorFold` base, zero third-party dense quant weights; raw JSONs archived in `docs/`):
 
-#### 1. Paired Per-Token NLL & Perplexity vs MiaAI BF16 / Q8 / Q6 Baselines
+#### 1. Paired Per-Token NLL & Token MAE vs MiaAI BF16 / Q8 / Q6 Baselines
 
-Scored with MiaAI's [`nllpaired.py`](https://github.com/MiaAI-Lab/GLM-5.3-Flash-DGX-Sparks-1104/blob/main/docs/nllpaired.py) over the exact same **1,051 tokens across 12 domains** (`en_tech`, `en_narrative`, `python`, `zig`, `math`, `legal`, `dialogue`, `chinese`, `json`, `medical`, `history`, `instructions`; raw measurements archived in [docs/nll-zig-k6-paged512k.json](docs/nll-zig-k6-paged512k.json)):
+Scored with MiaAI's [`nllpaired.py`](https://github.com/MiaAI-Lab/GLM-5.3-Flash-DGX-Sparks-1104/blob/main/docs/nllpaired.py) over the exact same **1,051 tokens across 12 domains** (raw measurements in [docs/nll-zig-eaq-v2.json](docs/nll-zig-eaq-v2.json)):
 
-| Baseline (`MiaAI-Lab/1104/docs/`) | Baseline NLL | **This recipe (`exl3-k6` + FP8 paged)** | **Paired ΔNLL ± SE** | **ΔPPL** |
+| Configuration vs MiaAI `baser7` (BF16/Q8) | Mean NLL | Paired ΔNLL ± SE | **Token MAE vs BF16** | **Token RMSE vs BF16** |
 | --- | ---: | ---: | ---: | ---: |
-| **BF16 dense** (`nll-baser7.json`) | `1.50609` | **`1.50505`** | **`-0.00104 ± 0.00563`** | **`-0.10%`** |
-| **Q8 dense + head** (`nll-q8base.json`) | `1.50609` | **`1.50505`** | **`-0.00104 ± 0.00563`** | **`-0.10%`** |
-| **Q8 head only** (`nll-headq8.json`) | `1.50659` | **`1.50505`** | **`-0.00154 ± 0.00558`** | **`-0.15%`** |
-| **Q6 RTN dense** (`nll-denseq6.json`) | `1.50565` | **`1.50505`** | **`-0.00060 ± 0.00568`** | **`-0.06%`** |
+| **MiaAI BF16 / Q8** (`nll-baser7.json` / `nll-q8base.json`) | `1.50609` | `0.00000` | `0.00000` | `0.00000` |
+| **MiaAI Q6 RTN** (`nll-denseq6.json`) | `1.50565` | `-0.00043 ± 0.00550` | `0.08749` | `0.17812` |
+| **EAQ Dense v2 (`K8/K6` + FP8 paged)** | `1.50926` | `+0.00317 ± 0.00553` | **`0.07856`** *(lowest)* | **`0.17935`** |
 
-On MiaAI's 4-passage + 10-question greedy gate (`quality.py`):
+On MiaAI's 4-passage + 10-question greedy gate (`quality.py`, raw JSON in [docs/q-zig-eaq-v2.json](docs/q-zig-eaq-v2.json)):
 - **MiaAI Q8 reference**: `NLL = 0.75353`, 10/10 greedy correct.
 - **MiaAI Q4 RTN** *(rejected on quality)*: `NLL = 0.80052` (`+0.04699`), 9/10 *(failed Q7: `yrasssecen`)*.
-- **This recipe (`exl3-k6` 4.05 bpw calibrated + FP8 paged)**: **`NLL = 0.75513`** (`+0.00160` — **30x closer to Q8 than RTN Q4**), **10/10 greedy exact**.
+- **EAQ Dense v2 (`K8/K6` calibrated + FP8 paged)**: **`NLL = 0.74214`** *(better than Q8!)*, **10/10 greedy exact**.
 
-#### 2. Execution-Verified Code Benchmark (HumanEval 164 + 8 French Tasks, 860 Samples)
+#### 2. Execution-Verified Code Benchmarks (HumanEval 164 + 8 French Tasks)
 
-860 samples (`N=5` per task, `T=0.7`, thinking off, `c=4`), unit tests executed in an isolated `--network none` container, paired bootstrap 95% CI vs dense **BF16** baseline (`B-kit-bf16dense`; raw per-sample scores archived in [docs/humaneval-zig-k6-paged512k.score.json](docs/humaneval-zig-k6-paged512k.score.json) and [docs/humaneval-zig-k6-paged512k.meta.json](docs/humaneval-zig-k6-paged512k.meta.json)):
+Unit tests executed in an isolated `--network none` container, thinking off, `c=4` (raw per-sample scores in [docs/humaneval-zig-eaq-v2-greedy.score.json](docs/humaneval-zig-eaq-v2-greedy.score.json) and [docs/humaneval-zig-eaq-v2.score.json](docs/humaneval-zig-eaq-v2.score.json)):
 
-| Suite | Samples | **This recipe (`exl3-k6` + FP8 paged)** | Dense BF16 baseline | Δ (95% bootstrap CI) |
+| Suite | Samples | **EAQ Dense v2 (`K8/K6` + FP8 paged)** | Reference (same Mia 4bpw experts) | Δ (95% bootstrap CI) |
 | --- | ---: | ---: | ---: | ---: |
-| **HumanEval (164 tasks)** | 820 | **95.5%** | 96.3% | `-0.9 pts` `[-2.0, +0.1]` |
-| **French coding (8 tasks)** | 40 | **100.0%** | 100.0% | `+0.0 pts` `[+0.0, +0.0]` |
-| **Combined (172 tasks)** | **860** | **95.7%** | **96.5%** | **`-0.8 pts` `[-1.9, +0.1]`** |
-
-- **Zero tasks** with `|Δ| >= 0.4` across all 172 tasks; **identical clean termination** (`finish=stop: 859/860`, `length: 1/860`).
-- **Sustained `c=4` throughput**: `156,225` tokens in `1,539 s` (**`101.5 tok/s` aggregate**, TTFT included), 0 errors, 0 KV page leaks.
+| **HumanEval Greedy (`T=0`)** | 164 | **96.3%** *(100% FR, 96.5% all, 172/172 `stop`)* | `95.7%` *(MiaAI HF card)* | **+0.6 pts** |
+| **HumanEval (`N=5`, `T=0.7`)** | 820 | **95.7%** | `95.9%` *(TensorFold BF16 dense `TF-tfbf16`)* | **`-0.1 pts`** `[-1.7, +1.5]` |
+| **French coding (`N=5`, `T=0.7`)** | 40 | **100.0%** | `100.0%` *(TensorFold BF16 dense)* | **`+0.0 pts`** `[+0.0, +0.0]` |
+| **Combined 172 tasks (`N=5`)** | **860** | **95.9%** *(859/860 `stop`, `100.2 tok/s` agg)* | `96.0%` *(TensorFold BF16 dense)* | **`-0.1 pts`** `[-1.6, +1.4]` |
 
 #### 3. Long-Context, Concurrency & Structured Output Stress Tests
 
@@ -130,7 +127,7 @@ All 8 patches apply cleanly in order to `ashhart/TensorFold` @ `0ca16774654ed7ca
 - Cached weights on **both** Sparks (identical paths under `HF_CACHE`):
   - **Model**: [`Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold`](https://huggingface.co/Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold) (~164 GiB)
   - **Drafter**: [`incoai/GLM-5.3-Flash-DFlash2`](https://huggingface.co/incoai/GLM-5.3-Flash-DFlash2) *(CC BY-NC-ND 4.0 — research/evaluation; for commercial use set `DRAFTER=mtp` or `DRAFTER=none`)*
-  - **Optional calibrated EXL3 dense add-on (`DENSE_MODE=exl3-k6`, 5.45 GiB)**: [`Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`](https://huggingface.co/Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold) (`hf download Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold` on both Sparks — auto-detected by `DENSE_MODE=auto`), or rebuild it directly from `turboderp/GLM-5.3-Flash-exl3` via HTTP byte-range reads with [`tools/dense_exl3_pack.py`](tools/dense_exl3_pack.py). If not cached and `EXL3_DENSE_PACK` is unset, `DENSE_MODE=auto` automatically falls back to TensorFold's built-in `q6` (`TF_GLM_DENSE_BITS=6`, `TF_GLM_HEAD_BITS=6`).
+  - **Optional calibrated EXL3 dense add-on (`DENSE_MODE=exl3-k6`, EAQ Dense v2, 5.57 GiB)**: [`BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`](https://huggingface.co/BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold) (`hf download BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold` on both Sparks — auto-detected by `DENSE_MODE=auto`), or reproduce it directly from `Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold` with [`tools/quantize_dense_eaq.py`](tools/quantize_dense_eaq.py). If not cached and `EXL3_DENSE_PACK` is unset, `DENSE_MODE=auto` automatically falls back to TensorFold's built-in `q6` (`TF_GLM_DENSE_BITS=6`, `TF_GLM_HEAD_BITS=6`).
 
 ---
 

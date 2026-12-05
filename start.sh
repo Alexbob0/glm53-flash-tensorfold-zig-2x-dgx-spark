@@ -42,11 +42,13 @@ if [[ "$DRAFTER" == "dflash2" && -z "$DRAFTER_PATH" ]]; then
   fi
 fi
 
-# Auto-resolve calibrated EXL3 K6 dense pack from HF cache when EXL3_DENSE_PACK is unset
+# Auto-resolve calibrated EXL3 K6/K8 dense pack from HF cache when EXL3_DENSE_PACK is unset
 if [[ -z "$EXL3_DENSE_PACK" && ( "$DENSE_MODE" == "auto" || "$DENSE_MODE" == "exl3-k6" ) ]]; then
   if _dp="$(resolve_hf_snapshot "$DENSE_PACK_REPO")"; then
     _dp_host="${HF_CACHE}${_dp#/root/.cache/huggingface}"
-    if [[ -f "$_dp_host/dense-exl3-4.05bpw.safetensors" && -f "$_dp_host/dense-exl3-lmhead.safetensors" ]]; then
+    if [[ -f "$_dp_host/dense-exl3-eaq-k6k8.safetensors" && -f "$_dp_host/dense-exl3-lmhead-eaq-k6.safetensors" ]]; then
+      EXL3_DENSE_PACK="${_dp}/dense-exl3-eaq-k6k8.safetensors:${_dp}/dense-exl3-lmhead-eaq-k6.safetensors"
+    elif [[ -f "$_dp_host/dense-exl3-4.05bpw.safetensors" && -f "$_dp_host/dense-exl3-lmhead.safetensors" ]]; then
       EXL3_DENSE_PACK="${_dp}/dense-exl3-4.05bpw.safetensors:${_dp}/dense-exl3-lmhead.safetensors"
     fi
   fi

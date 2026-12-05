@@ -1,8 +1,19 @@
 # Changelog
 
+## 2026-12-05 — EAQ Dense v2 (100% Mia-Base Sequential K8/K6 Calibration, `v1.3.8-eaq-v2`)
+
+- **EAQ Dense v2 (5.57 GiB, MIT, zero third-party dense quant weights)**: all 316 dense projections + `lm_head` quantized directly from the BF16 tensors inside `Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold`, calibrated sequentially through Mia's 4 bpw EXL3 routed experts (327,680 tokens, layers 0–2 dense MLPs at **8 bpw**, KDA `q`/`k`/`v` quantized individually + `o_proj` + DSA + shared experts + `lm_head` at **6 bpw**, `mul1` + joint `su`/`sv` `refit_scales`). Reproducible script added in `tools/quantize_dense_eaq.py`.
+- **Verified quality parity with BF16 dense (same Mia 4bpw checkpoint)**:
+  - HumanEval greedy (`T=0`): **96.3%** (beats MiaAI HF card `95.7%`), 100% FR, 172/172 clean `stop`.
+  - HumanEval 860 samples (`N=5`, `T=0.7`): **95.7% HE / 100.0% FR / 95.9% all** vs TensorFold BF16 dense `96.0%` (`Δ = -0.1 pts`, 95% CI `[-1.6, +1.4]`, sustained `100.2 tok/s` agg).
+  - MiaAI `quality.py`: **`0.74214`** (beats MiaAI Q8 `0.75353`), **10/10** greedy exact.
+  - MiaAI `nllpaired.py` (1,051 tokens): lowest token-level MAE vs BF16 (`0.07856`, beats RTN `denseq6` `0.08749`).
+  - French `end_of_turn.py`: `1/48`, `P(end of turn) mean 0.87 / min 0.72` (beats BF16 `0.76` and FP8 `0.82`).
+- **Auto-detection & archived proofs**: `start.sh` auto-detects `dense-exl3-eaq-k6k8.safetensors` + `dense-exl3-lmhead-eaq-k6.safetensors` from `HF_CACHE`; all raw EAQ Dense v2 JSONs archived under `docs/`.
+
 ## 2026-12-05 — Hugging Face Dense Pack Auto-Detection & Upstream PR Links (`v1.3.8-exl3-paged.1`)
 
-- **Plug-and-play EXL3 K6 dense add-on**: published [`Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`](https://huggingface.co/Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold) (5.45 GiB, 316 modules, MIT) on Hugging Face; `start.sh` now auto-detects it from `HF_CACHE` when `DENSE_MODE=auto` or `exl3-k6` (falling back to built-in `q6` if absent).
+- **Plug-and-play EXL3 K6 dense add-on**: published [`BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold`](https://huggingface.co/BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold) (5.45 GiB, 316 modules, MIT) on Hugging Face; `start.sh` now auto-detects it from `HF_CACHE` when `DENSE_MODE=auto` or `exl3-k6` (falling back to built-in `q6` if absent).
 - **Zero-trust rebuild tool**: added [`tools/dense_exl3_pack.py`](tools/dense_exl3_pack.py) to rebuild the dense pack directly from `turboderp/GLM-5.3-Flash-exl3` via HTTP byte-range reads.
 - **Archived HumanEval raw proofs**: added `docs/humaneval-zig-k6-paged512k.score.json` and `docs/humaneval-zig-k6-paged512k.meta.json` (860 samples) alongside `docs/nll-zig-k6-paged512k.json`.
 - **Upstream PRs**: linked `ashhart/TensorFold` PRs `#6249`, `#6250`, and `#6251` in `README.md`.

@@ -5,3 +5,6 @@ logs/
 *.tar.gz
 rank.key
 .DS_Store
+
+__pycache__/
+*.pyc

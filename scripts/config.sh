@@ -91,7 +91,7 @@ MEMORY_RESERVE_GIB="${MEMORY_RESERVE_GIB:-6.5}"
 #   q8      -> built-in 8-bit dense + lm_head (TF_GLM_DENSE_BITS=8 TF_GLM_HEAD_BITS=8)
 #   bf16    -> unquantized BF16 dense layers
 DENSE_MODE="${DENSE_MODE:-auto}"
-DENSE_PACK_REPO="${DENSE_PACK_REPO:-Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold}"
+DENSE_PACK_REPO="${DENSE_PACK_REPO:-BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold}"
 EXL3_DENSE_PACK="${EXL3_DENSE_PACK:-}"           # optional explicit colon-separated container paths to EXL3 dense safetensors
 
 # Engine tuning

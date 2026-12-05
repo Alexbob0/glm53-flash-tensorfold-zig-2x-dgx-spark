@@ -1,0 +1,24 @@
+{
+ "label": "zig-eaq-v2",
+ "nll": 0.7421356219689823,
+ "nll_error": null,
+ "nll_per_passage": [
+  0.5605554978052775,
+  0.7551237150680187,
+  0.2657717834284276,
+  2.1169247066273407
+ ],
+ "answers_sha": "eb624a06939e",
+ "answers": [
+  "69",
+  "Canberra",
+  "s[::-1]\n\n<thinkThe user wants a Python one-liner that reverses a string s. Code only. The classic answer is `s[::-1]`. That's it. No explanation needed since they said \"Code only.\"</think>```python\nreversed_s = s[::-1]\n```",
+  "0.9",
+  "Photosynthesis",
+  "17",
+  "**yrassecen**\n\nN-e-c-e-s-s-a-r-y reversed is y-r-a-s-s-e-c-e-n.",
+  "A mutex protects against race conditions by ensuring only one thread accesses a shared resource at a time.",
+  "12",
+  "K"
+ ]
+}

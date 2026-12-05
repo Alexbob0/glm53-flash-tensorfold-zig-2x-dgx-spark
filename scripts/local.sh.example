@@ -12,8 +12,8 @@ PORT=8888
 
 # --- Weights & optional calibrated EXL3 K5/K6 dense pack -------------------------------------------------------------
 HF_CACHE="$HOME/.cache/huggingface"
-# DENSE_MODE=auto                          # auto: exl3-k6 if Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold is cached (or EXL3_DENSE_PACK is set), else q6
-# DENSE_PACK_REPO="Alextsmail/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold"
+# DENSE_MODE=auto                          # auto: exl3-k6 if BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold is cached (or EXL3_DENSE_PACK is set), else q6
+# DENSE_PACK_REPO="BobAIDigger/GLM-5.3-Flash-Dense-EXL3-K6-TensorFold"
 # EXL3_DENSE_PACK=""                       # optional explicit override (colon-separated container paths)
 # DRAFTER=dflash2                          # dflash2 | mtp | none
 
